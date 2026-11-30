@@ -15,7 +15,7 @@ START = "2026-11-23"
 STAGES = ("MOMENTUM_0733", "POSSIBLE_FLIP_0735", "CONFIRM_0740", "EARLY_150_0745")
 SIDES = {"BULLISH", "BEARISH"}
 QUALIFIED_0740 = {"EARLY_MOMENTUM_WATCH", "EARLY_FLIP_WATCH"}
-MAX_WEAKNESS_DAILY = 12   # Noncritical one-bar warnings cannot exhaust Flip capacity.
+MAX_WEAKNESS_DAILY = 60   # Noncritical one-bar warnings cannot exhaust Flip capacity.
 MAX_CONFIRMED_FLIP_DAILY = 40  # Independent of WEAKNESS; each sent ticker flips at most once.
 MAX_SCAN = 4
 
