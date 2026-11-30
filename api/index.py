@@ -14,6 +14,8 @@ def health():
 
 @app.post("/webhook")
 async def webhook(request: Request):
+    if os.getenv("VERCEL_ENV") == "preview":
+        return {"status": "preview_delivery_disabled"}
     data = await request.json()
 
     ticker = str(data.get("ticker", "N/A")).upper()

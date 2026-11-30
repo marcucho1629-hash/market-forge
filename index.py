@@ -75,7 +75,12 @@ def now_utc(): return datetime.now(timezone.utc)
 
 @lru_cache
 def storage():
-    url=os.getenv('SCANNER_DATABASE_POSTGRES_URL') or os.getenv('SCANNER_DATABASE_URL')
+    if os.getenv('VERCEL_ENV')=='preview':
+        url=os.getenv('SCANNER_PREVIEW_DATABASE_URL')
+        if not url or url in (os.getenv('SCANNER_DATABASE_POSTGRES_URL'),os.getenv('SCANNER_DATABASE_URL')):
+            raise RuntimeError('Isolated SCANNER_PREVIEW_DATABASE_URL required')
+    else:
+        url=os.getenv('SCANNER_DATABASE_POSTGRES_URL') or os.getenv('SCANNER_DATABASE_URL')
     if not url: raise RuntimeError('SCANNER_DATABASE_URL required for persistent scanner logs')
     return Store(url)
 
@@ -93,6 +98,8 @@ def engine():
 
 
 def send_telegram(msg):
+    if os.getenv('VERCEL_ENV')=='preview':
+        raise RuntimeError('Telegram delivery disabled in Preview')
     # Final notification-only gate. Applies to supported legacy / DAY / test
     # new-entry message formats without altering Pine, exits, or trade state.
     from scanner.top20_entry_gate import entry_from_text, telegram_decision
