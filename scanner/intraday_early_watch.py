@@ -189,8 +189,15 @@ def live_low_alert(tx,prefix,selected,bucket,now,end,should_send):
               and p["score"]>=(75 if v21 else MIN_5M_LIVE_SCORE)]
     sent=tx.get(prefix+"early:sent",{})
     budget=max(0,MAX_LIVE_PER_DAY-sum(1 for v in sent.values() if v.get("origin")=="LIVE"))
-    fresh=[p for p in sorted(observed,key=lambda r:-r["score"])
-           if p["ticker"] not in sent][:min(budget,MAX_LIVE_PER_SCAN)]
+    eligible=[p for p in sorted(observed,key=lambda r:-r["score"])
+              if p["ticker"] not in sent]
+    fresh=eligible[:min(budget,MAX_LIVE_PER_SCAN)]
+    blocked=eligible[budget:MAX_LIVE_PER_SCAN]
+    if blocked:
+        tx.put(prefix+"early:live:daily_limit:"+str(bucket),[
+            dict(ticker=p["ticker"], direction=p["direction"], score=p["score"],
+                 at=now.isoformat(), asof=end.isoformat(), reason="low_daily_limit")
+            for p in blocked])
     if fresh:
         for p in fresh:sent[p["ticker"]]=dict(side=p["direction"],at=now.isoformat(),origin="LIVE")
         tx.put(prefix+"early:sent",sent)
