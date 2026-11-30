@@ -155,6 +155,20 @@ class ResearchStages(unittest.TestCase):
             [dict(ticker="PANW",side="BEARISH",state="EARLY_LOW_WATCH",
                   price=298,score=90,iex_notional=500000,chase="MED")],{}),[])
 
+    def test_other_early_scanners_reserve_directions_without_using_stage_budget(self):
+        day="2026-11-30"
+        with self.db.transaction() as tx:
+            tx.put("early-options-0530:"+day+":notified",{"PANW":"BEARISH"})
+            tx.put(e.LIVE_PREFIX+day+":extra_sent",{"ORCL":{"side":"BULLISH"}})
+            previous=e.prior_early_directions(tx,day)
+            self.assertIsNone(tx.get(e.LIVE_PREFIX+day+":sent"))
+        base=dict(price=200,iex_notional=200000,entry=False,session_pct=.5)
+        rows=[dict(base,ticker="ORCL",side="BULLISH",state="EARLY_MOMENTUM_PRELIM"),
+              dict(base,ticker="PANW",side="BULLISH",state="EARLY_MOMENTUM_PRELIM")]
+        self.assertEqual(e.direction_candidates("MOMENTUM_0733",rows,previous),[])
+        flip=dict(rows[1],state="POSSIBLE_FLIP")
+        self.assertEqual(e.direction_candidates("POSSIBLE_FLIP_0735",[flip],previous),[flip])
+
     def test_733_completed_first_three_not_entry(self):
         r=e.compute("MOMENTUM_0733",sample_minute(3),OPEN,OPEN+timedelta(minutes=3))
         self.assertEqual(r["status"],"ready",r)

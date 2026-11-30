@@ -1,12 +1,13 @@
 """Isolated 05:30-07:25 MT extended-options UNDERLYING watch; no trades."""
 import hmac
+import json
 import os
 from datetime import timedelta, time
 
 from fastapi import HTTPException, Request
 from .free_iex import DENVER, calendar, bounds, utc, api, DataError
 from .preopen.core import validate, stamp
-from .early_schedule_shadow import first_three_1m, flip_five_1m
+from .early_schedule_shadow import first_three_1m, flip_five_1m, prior_early_directions
 from .intraday_v3 import evaluate, select, change
 from .store import drain
 
@@ -138,25 +139,37 @@ def regular_open_handoff(store,now):
 
 
 def worker(store,send,now):
-    handoff=regular_open_handoff(store,now)
+    try:
+        handoff=regular_open_handoff(store,now)
+    except DataError as exc:
+        return {"status":"calendar_api_error","error":str(exc)}
     if handoff is not None:return handoff
     period=slot(now)
     if not period: return {"status":"outside_schedule"}
     day,opened,cutoff=period
-    market,_=calendar(now)
+    try:
+        market,_=calendar(now)
+    except DataError as exc:
+        return {"status":"calendar_api_error","error":str(exc)}
     if not market or market.get("date")!=day: return {"status":"market_closed"}
     key=PREFIX+day+":slot:"+cutoff.strftime("%H%M")
     with store.transaction() as tx:
         if tx.get(key):return {"status":"already_scanned"}
     if cutoff==opened:
-        with store.transaction() as tx:tx.put(key,{"status":"warmup"})
-        return {"status":"warmup","first_closed_5m":"05:35 MT"}
+        result = dict(status="waiting_for_first_complete_bar",
+                      asof=cutoff.isoformat(),
+                      first_closed_5m=(cutoff+timedelta(minutes=5)).isoformat())
+        with store.transaction() as tx:
+            tx.put(key,result)
+        return result
     try:
         one=sip_bars(SYMBOLS,"1Min",opened,cutoff)
         five=sip_bars(SYMBOLS,"5Min",opened,cutoff)
         picks,valid=candidates(one,five,opened,cutoff)
-    except (DataError,ValueError,KeyError,TypeError):
-        return {"status":"sip_data_unavailable"}
+    except DataError as exc:
+        return {"status":"sip_api_error","error":str(exc),"asof":cutoff.isoformat()}
+    except (ValueError,KeyError,TypeError):
+        return {"status":"sip_processing_error","asof":cutoff.isoformat()}
     if picks is None:
         return {"status":"no_complete_fresh_sip","valid":valid}
     pending=[]
@@ -164,8 +177,9 @@ def worker(store,send,now):
         if tx.get(key):return {"status":"already_scanned"}
         oldkey=PREFIX+day+":notified"
         old=tx.get(oldkey,{})
+        prior=prior_early_directions(tx,day)
         for p in picks:
-            if old.get(p["ticker"])==p["side"]:continue
+            if prior.get(p["ticker"],{}).get("side")==p["side"]:continue
             pending.append(p)
             old[p["ticker"]]=p["side"]
         tx.put(oldkey,old)
@@ -173,7 +187,7 @@ def worker(store,send,now):
             at=now.isoformat(),cutoff=cutoff.isoformat(),feed="SIP_STOCK",
             mode="WATCH_ONLY",options_quotes="UNVERIFIED",
             robinhood_eligibility="UNVERIFIED",selected=picks))
-        tx.put(key,{"status":"scanned","count":len(picks)})
+        tx.put(key,{"status":"scanned" if picks else "no_candidates","count":len(picks)})
         if pending:
             m=now.astimezone(DENVER)
             lines=[f"MARKET FORGE AI | EARLY OPTIONS {m:%H:%M} MT",
@@ -187,7 +201,7 @@ def worker(store,send,now):
                        {"text":"\n".join(lines),
                         "expires_at":(now+timedelta(minutes=5)).isoformat()})
     sent=drain(store,send,prefix=PREFIX+day+":msg:",now=utc(),limit=3) if pending else []
-    return {"status":"scanned","asof":cutoff.isoformat(),"candidates":len(picks),
+    return {"status":"scanned" if picks else "no_candidates","asof":cutoff.isoformat(),"candidates":len(picks),
             "new":len(pending),"feed":"SIP","options":"UNVERIFIED",
             "delivery_states":[d.get("status") for d in sent],"orders":0}
 
@@ -199,4 +213,6 @@ def install(app,storage,send):
         if not secret or not hmac.compare_digest(
               request.headers.get("authorization",""),"Bearer "+secret):
             raise HTTPException(401,"Unauthorized")
-        return worker(storage(),send,utc())
+        result = worker(storage(),send,utc())
+        print("EARLY_OPTIONS_0530 " + json.dumps(result,sort_keys=True),flush=True)
+        return result

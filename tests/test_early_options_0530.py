@@ -47,6 +47,19 @@ class EarlyOptions0530Test(unittest.TestCase):
         future=one_minute(cutoff,[701])
         self.assertEqual(len(scanner.consecutive(bars+future,1,start,cutoff,5)),5)
 
+    def test_first_slot_persists_waiting_status_without_fetching_bars(self):
+        from scanner.store import Store
+        from tempfile import TemporaryDirectory
+
+        now=mt("2026-11-24",5,30)
+        with TemporaryDirectory() as directory:
+            store=Store(directory+"/test.db")
+            with patch.object(scanner,"calendar",return_value=({"date":"2026-11-24"},None)), patch.object(scanner,"sip_bars") as fetch:
+                result=scanner.worker(store,None,now)
+                self.assertEqual(result["status"],"waiting_for_first_complete_bar")
+                self.assertEqual(scanner.worker(store,None,now)["status"],"already_scanned")
+                fetch.assert_not_called()
+
     def test_initial_5min_preliminary_watch_not_option_trade(self):
         start=mt("2026-11-24",5,30,0)
         cutoff=start+timedelta(minutes=5)

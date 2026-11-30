@@ -162,6 +162,15 @@ def compute(step,market,opened,cutoff):
     else:rows=three_five_5m(complete,opened,cutoff)
     return dict(status="ready",valid_symbols=valid,rows=rows)
 
+def prior_early_directions(tx, day):
+    """Combine reservations without charging other scanners to this stage's budget."""
+    sip = tx.get("early-options-0530:"+day+":notified",{})
+    prior = {ticker: {"side": side} for ticker, side in sip.items()}
+    prior.update(tx.get(LIVE_PREFIX+day+":extra_sent",{}))
+    prior.update(tx.get(LIVE_PREFIX+day+":sent",{}))
+    return prior
+
+
 def direction_candidates(stage,rows,previous):
     """Conservative directional notifications, never entry or trade authorization."""
     approved={
@@ -288,7 +297,7 @@ def worker(store,now,send=None):
             if live_enabled:
                 prev=tx.get(LIVE_PREFIX+study_day+":sent",{})
                 budget=max(0,MAX_LIVE_DAILY-len(prev))
-                picks=direction_candidates(step,result["rows"],prev)[:budget]
+                picks=direction_candidates(step,result["rows"],prior_early_directions(tx,study_day))[:budget]
                 if picks:
                     msg=direction_message(step,picks,observed_at,cutoff)
                     alert_id=LIVE_PREFIX+study_day+":"+step
@@ -417,18 +426,17 @@ def extra_momentum(store, now, send=None):
     picks=[]
     with store.transaction() as tx:
         if tx.get(key):return dict(status="already_captured",stage=stage)
-        previous=tx.get(LIVE_PREFIX+day+":sent",{})
-        if pre:
-            previous={s:dict(side=v) for s,v in tx.get("early-options-0530:"+day+":notified",{}).items()}
-        else:
-            previous=dict(previous)
         if send is not None and 0<=(observed-cutoff).total_seconds()<=180:
-            picks=direction_candidates("MOMENTUM_0733",rows,previous)
+            picks=direction_candidates("MOMENTUM_0733",rows,prior_early_directions(tx,day))
             if picks:
                 msg=direction_message("MOMENTUM_0733",picks,observed,cutoff)
                 msg=msg.replace("EARLY MOMENTUM ·",("PREMARKET SIP" if pre else "RTH IEX")+" EARLY MOMENTUM ·",1)
                 if pre:msg=msg.replace("IEX $","SIP $")
                 tx.enqueue(key+":msg",dict(text=msg,expires_at=(observed+timedelta(minutes=3)).isoformat()))
+                reservations=tx.get(LIVE_PREFIX+day+":extra_sent",{})
+                for p in picks:
+                    reservations[p["ticker"]] = dict(side=p["side"],stage=stage,at=observed.isoformat())
+                tx.put(LIVE_PREFIX+day+":extra_sent",reservations)
         tx.put(key,dict(stage=stage,day=day,cutoff=cutoff.isoformat(),observed_at=observed.isoformat(),
                         input_frame="1Min",valid_symbols=len(complete),feed="SIP" if pre else "IEX",
                         states=dict(Counter(r["state"] for r in rows)),rows=rows,
