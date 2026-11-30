@@ -25,6 +25,19 @@ def seed(direction=1, volume=5000, count=78):
 
 
 class PriorContext(unittest.TestCase):
+    def test_black_friday_uses_exchange_close_and_rejects_post_close_bars(self):
+        from scanner.calendar import schedule
+
+        day = "2026-11-27"
+        exchange = schedule(day)
+        self.assertEqual(core.stamp(exchange["close"]).astimezone(ET).strftime("%H:%M"), "13:00")
+        prior = {"date": day, "open": "09:30", "close": "13:00"}
+        rows = [dict(row, t=day+row["t"][10:]) for row in seed(count=44)]
+        result = v2.prior_context("AAPL", rows, "2026-11-30", session=prior)
+        self.assertTrue(result["usable"], result)
+        self.assertEqual(result["rth_bars"], 42)
+        self.assertEqual(result["prior_close"], round(rows[41]["c"], 4))
+
     def test_valid_bull_is_prior_only_never_premarket_eligible(self):
         row = v2.prior_context("NVDA", seed(), NEXT, benchmark_return=-1)
         self.assertTrue(row["usable"])

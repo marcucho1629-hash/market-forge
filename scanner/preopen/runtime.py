@@ -1,7 +1,10 @@
 """Independent scheduled watchlist; no orders, news, or production entry state."""
+import hmac
 import html
 import json
+import os
 import uuid
+from math import ceil
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
@@ -70,7 +73,7 @@ def capture(store, now, session, prior, c):
         if not prior: raise DataError('prior_session_missing')
         po, pc = bounds(prior)
         ps = po.astimezone(ET).replace(hour=8,minute=0).astimezone(timezone.utc)
-        seeds = dict(bars={}, errors={})
+        seeds = dict(bars={}, errors={}, session=prior)
         for syms, _, data, error, at in batches(c['symbols'], ps, pc, ['5Min']):
             for s in syms:
                 seeds['bars'][s] = data.get(s,[])
@@ -100,6 +103,14 @@ def build_report(store, day, cutoff, c):
     with store.transaction() as tx:
         captures = [tx.get(k) for k in tx.get(PREFIX+day+':captures',[])]
         prior_seed = tx.get(PREFIX+day+':seed', {})
+    evaluation_config = c
+    if prior_seed.get('session'):
+        prior_open, prior_close = bounds(prior_seed['session'])
+        seed_start = prior_open.astimezone(ET).replace(hour=8, minute=0)
+        available = int((prior_close-seed_start).total_seconds()//300)
+        regular = 96  # 08:00–16:00 ET
+        if 0 < available < regular:
+            evaluation_config = dict(c, min_seed_5m=ceil(c['min_seed_5m']*available/regular))
     rows = []
     for s in c['symbols']:
         choices = []
@@ -115,7 +126,7 @@ def build_report(store, day, cutoff, c):
         if item['errors']:
             rows.append(dict(ticker=s,quality='FETCH_FAILED',reasons=list(item['errors'].values()),technical_pass=False))
         else:
-            rows.append(evaluate(s,item['seed'],item['1Min'],item['5Min'],stamp(snap['start']),cutoff,received,c))
+            rows.append(evaluate(s,item['seed'],item['1Min'],item['5Min'],stamp(snap['start']),cutoff,received,evaluation_config))
     # Separate earlier RTH context is never marked as a V1 premarket technical pass.
     prior_context = research_report(prior_seed, day, c['symbols'])
     return dict(day=day, mode='RESEARCH_WATCH_ONLY', cutoff=cutoff.isoformat(), config_hash=config_hash(c),
@@ -270,3 +281,15 @@ def install(app,storage,send):
     @app.post('/preopen-watch/worker')
     def tick(data:dict):
         auth(data.get('secret'));return worker(storage(),send,utc())
+
+    @app.get('/preopen-watch/worker')
+    def cron(request:Request):
+        secret=os.getenv('CRON_SECRET','')
+        if not secret or not hmac.compare_digest(
+                request.headers.get('authorization',''),'Bearer '+secret):
+            raise HTTPException(401,'Unauthorized')
+        result=worker(storage(),send,utc())
+        print('PREOPEN_WATCH_CRON '+json.dumps(
+            {key:result[key] for key in ('status','error','symbols','failed','selected',
+                                        'quality_counts') if key in result}),flush=True)
+        return result

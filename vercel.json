@@ -1,6 +1,10 @@
 {
   "crons": [
     {
+      "path": "/preopen-watch/worker",
+      "schedule": "10-24 13,14 * * 1-5"
+    },
+    {
       "path": "/scanner/intraday-v3/worker",
       "schedule": "2-57/5 13-20 * * 1-5"
     },

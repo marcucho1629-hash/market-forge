@@ -29,6 +29,15 @@ class Routes(unittest.TestCase):
         with self.store.transaction() as tx:self.assertIsNone(tx.get(r.PREFIX+'control'))
         self.send.assert_not_called()
 
+    def test_cron_uses_separate_bearer_and_preserves_disabled_state(self):
+        with patch.dict(os.environ,{'CRON_SECRET':'local-cron-only'}), patch.object(
+                r,'utc',return_value=r.stamp('2026-12-01T14:20:10Z')):
+            self.assertEqual(self.client.get('/preopen-watch/worker').status_code,401)
+            response=self.client.get('/preopen-watch/worker',
+                                     headers={'Authorization':'Bearer local-cron-only'})
+        self.assertEqual(response.json(),{'status':'disabled'})
+        self.send.assert_not_called()
+
     def test_enable_requires_data_and_telegram(self):
         self.assertEqual(self.post('enable').status_code,409)
         with self.store.transaction() as tx:
