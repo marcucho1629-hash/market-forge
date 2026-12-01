@@ -260,6 +260,52 @@ def diagnose_spy(day:date):
         raise HTTPException(422,str(exc)) from None
 
 
+@app.get('/scanner/diagnostics/preview-alpaca',dependencies=[Depends(authorized)])
+def diagnose_preview_alpaca():
+    if os.getenv('VERCEL_ENV') != 'preview':
+        raise HTTPException(404,'Not found')
+    from scanner.alpaca import DATA_URL
+
+    key = os.getenv('APCA_API_KEY_ID','')
+    secret = os.getenv('APCA_API_SECRET_KEY','')
+    credentials = {
+        name: {'present':bool(value), 'outer_whitespace':value!=value.strip(),
+               'line_break':any(c in value for c in ('\r','\n')),
+               'any_whitespace':any(c.isspace() for c in value)}
+        for name,value in (('key_id',key),('secret_key',secret))
+    }
+    if not all(item['present'] and not item['any_whitespace'] for item in credentials.values()):
+        return {'credentials':credentials,'requests':{},'status':'credential_format_invalid'}
+    headers = {'APCA-API-KEY-ID':key,'APCA-API-SECRET-KEY':secret}
+    day = '2026-11-30'
+    probes = {
+        'paper_calendar':('https://paper-api.alpaca.markets/v2/calendar',{'start':day,'end':day}),
+        'live_calendar':('https://api.alpaca.markets/v2/calendar',{'start':day,'end':day}),
+    }
+    for feed in ('sip','iex'):
+        probes[feed] = (DATA_URL+'/v2/stocks/bars',
+                        {'symbols':'SPY','timeframe':'1Min','feed':feed,
+                         'start':day+'T14:37:00Z','end':day+'T14:40:00Z','limit':10})
+
+    def check(probe):
+        name,(url,params) = probe
+        try:
+            response = requests.get(url,params=params,headers=headers,
+                                    timeout=(4,8),allow_redirects=False)
+            result = {'http':response.status_code}
+            if response.status_code == 200:
+                data = response.json()
+                result['records'] = len(data.get('bars',{}).get('SPY',[])) if name in ('sip','iex') else len(data)
+        except (requests.RequestException,ValueError,TypeError,AttributeError):
+            result = {'status':'provider_transport_or_payload_error'}
+        return name,result
+
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = dict(pool.map(check,probes.items()))
+    return {'credentials':credentials,'requests':results,'status':'probed'}
+
+
 @app.get('/scanner/scan',dependencies=[Depends(authorized)])
 def scan_cron(): return run('scan')
 
