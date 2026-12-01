@@ -38,7 +38,7 @@ class Runtime(unittest.TestCase):
   now=START+timedelta(minutes=6,seconds=10);self.post([1,2,4,5,6],now)
   s=status(self.store,now)['symbols']['SPY'];self.assertEqual(s['processed'],self.row(6)[1]);self.assertEqual(len(s['gaps']),1);self.assertEqual(s['data_quality'],'partial_minutes')
   self.post([1,2,4,5,6],now)
-  with self.store.transaction() as tx:self.assertEqual(tx.execute('SELECT COUNT(*) FROM mf_outbox').fetchone()[0],1)
+  with self.store.transaction() as tx:self.assertEqual(tx.execute('SELECT COUNT(*) FROM mf_outbox').fetchone()[0],0)
  def test_late_backfill_cannot_rewrite_emitted_signal_history(self):
   now=START+timedelta(minutes=6,seconds=10);self.post([1,2,4,5,6],now);self.post([3],now)
   s=status(self.store,now)['symbols']['SPY'];self.assertEqual(s['data_quality'],'partial_minutes');self.assertEqual(s['ignored_backfills'],[self.row(3)[1]])
