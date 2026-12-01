@@ -9,6 +9,42 @@ DAY="2026-11-11"
 CLOSE=datetime(2026,11,11,21,0,tzinfo=timezone.utc)
 NOW=CLOSE+timedelta(minutes=25)
 
+
+class Preclose(unittest.TestCase):
+    def test_rank_excludes_current_daily_bar_and_incomplete_hour(self):
+        cutoff = CLOSE-timedelta(minutes=5)
+        unfinished = dict(hourly()[-1],t=(cutoff-timedelta(minutes=25)).isoformat())
+        data = {"day":{"SPY":daily(),"NVDA":daily()},
+                "hour":{"NVDA":hourly()+[unfinished]}}
+        with patch.object(s,"UNIVERSE",["NVDA"]), patch.object(s,"study",wraps=s.study) as study:
+            s.rank(data,DAY,cutoff,daily_day="2026-11-10")
+        _, completed_daily, completed_hourly, *_ = study.call_args.args
+        self.assertEqual(completed_daily[-1]["_day"],"2026-11-10")
+        self.assertEqual(len(completed_hourly),12)
+
+    def test_calendar_dispatch_and_isolated_outbox(self):
+        for day, close_hour in (("2026-11-30", 21), ("2026-11-27", 18),
+                                ("2026-07-07", 20)):
+            close = datetime.fromisoformat(day).replace(hour=close_hour,tzinfo=timezone.utc)
+            cutoff = close-timedelta(minutes=5)
+            finding = dict(picks=[dict(ticker="NVDA",horizon="2-3",direction="BULLISH",
+                score=75,price=100,chase="LOW",relative_spy_5d_pct=1)],
+                reason_counts={},coverage={str(i):dict(daily=60,hourly=9) for i in range(50)})
+            with self.subTest(day=day), tempfile.TemporaryDirectory() as tmp:
+                store = Store(tmp+"/preclose.sqlite")
+                sends = []
+                with patch.object(s,"history",return_value={}) as history, patch.object(
+                        s,"rank",return_value=finding) as rank, patch.object(s,"utc",return_value=cutoff):
+                    self.assertEqual(s.preclose_worker(store,sends.append,cutoff-timedelta(minutes=1))["status"],
+                                     "outside_preclose_window")
+                    self.assertEqual(s.preclose_worker(store,sends.append,cutoff)["delivery"],["sent"])
+                    self.assertEqual(s.preclose_worker(store,sends.append,cutoff)["status"],"already_recorded")
+                    history.assert_called_once_with(cutoff)
+                    self.assertLess(rank.call_args.kwargs["daily_day"],day)
+                self.assertEqual(len(sends),1)
+                with store.transaction() as tx:
+                    self.assertIsNone(tx.get(s.PREFIX+day+":report"))
+
 def daily(symbol="NVDA",side=1,count=90,day=DAY):
     # Main trend with actual countertrend bars to keep RSI out of exhaustion.
     rows=[]

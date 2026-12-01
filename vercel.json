@@ -1,6 +1,10 @@
 {
   "crons": [
     {
+      "path": "/scanner/swing-preclose/worker",
+      "schedule": "55 17,18,19,20 * * 1-5"
+    },
+    {
       "path": "/preopen-watch/worker",
       "schedule": "10-24 13,14 * * 1-5"
     },

@@ -98,15 +98,16 @@ def atr14(bars):
         prev=b["c"]
     return sum(trs[-14:])/14
 
-def study(symbol,d,h,spy,day,closed,horizon,side):
+def study(symbol,d,h,spy,day,closed,horizon,side,*,daily_day=None,min_session_hours=4):
     sign=1 if side=="BULLISH" else -1
     row=dict(ticker=symbol,horizon=horizon,direction=side,eligible=False,
              reason="unavailable",score=None,catalyst="UNKNOWN",options_liquidity="NOT_VERIFIED")
-    if len(d)<MIN_BARS or d[-1]["_day"]!=day:
+    daily_day = daily_day or day
+    if len(d)<MIN_BARS or d[-1]["_day"]!=daily_day:
         return row|dict(reason="daily_missing_or_stale",daily_bars=len(d))
-    if len(spy)<MIN_BARS or spy[-1]["_day"]!=day:return row|dict(reason="spy_missing")
+    if len(spy)<MIN_BARS or spy[-1]["_day"]!=daily_day:return row|dict(reason="spy_missing")
     same_day=[x for x in h if x["_day"]==day]
-    if len(same_day)<4 or len(h)<9 or dt(h[-1]["t"])<closed-timedelta(hours=2):
+    if len(same_day)<min_session_hours or len(h)<9 or dt(h[-1]["t"])<closed-timedelta(hours=2):
         return row|dict(reason="hourly_missing_or_stale",hourly_count=len(same_day))
     cs=[x["c"] for x in d];spycs=[x["c"] for x in spy];hs=[x["c"] for x in h]
     atr=atr14(d)
@@ -157,12 +158,16 @@ def study(symbol,d,h,spy,day,closed,horizon,side):
          hourly_aligned=hourly_ok,iex_avg_notional=round(notional),
          efficiency=round(efficiency,3))
 
-def rank(data,day,closed):
+def rank(data,day,closed,*,daily_day=None,min_session_hours=4):
     rawday=data.get("day",{});rawhour=data.get("hour",{})
     names=sorted(set(UNIVERSE+["SPY"]))
-    daily={s:clean(rawday.get(s,[]),day,"day",closed) for s in names}
+    daily={s:clean(rawday.get(s,[]),daily_day or day,"day",closed) for s in names}
     hourly={s:clean(rawhour.get(s,[]),day,"hour",closed) for s in names}
-    result=[study(s,daily[s],hourly[s],daily["SPY"],day,closed,h,side)
+    if daily_day:
+        hourly={s:[bar for bar in rows if bar["_day"]!=day or
+                   dt(bar["t"])+timedelta(hours=1)<=closed] for s,rows in hourly.items()}
+    result=[study(s,daily[s],hourly[s],daily["SPY"],day,closed,h,side,
+                  daily_day=daily_day,min_session_hours=min_session_hours)
             for s in names if s!="SPY" for h in HORIZONS for side in ("BULLISH","BEARISH")]
     picks=[]
     for h in HORIZONS:
@@ -241,6 +246,47 @@ def analyze(now):
                 cautions=["Research watch, not validated TradingView swing entry/exit",
                           "IEX not SIP; options liquidity/earnings not checked",
                           "No forced Top10 count, no simulated trades"])
+
+
+def preclose_worker(store, send, now):
+    session = schedule(now.astimezone(ET).date().isoformat())
+    if not session.get("is_open"):
+        return {"status":"market_closed"}
+    close = dt(session["close"])
+    cutoff = close-timedelta(minutes=5)
+    if not cutoff<=now<cutoff+timedelta(minutes=1):
+        return {"status":"outside_preclose_window"}
+    day = session["date"]
+    prior_day, _ = completed_session(cutoff)
+    if prior_day is None:
+        return {"status":"no_complete_prior_session"}
+    key = PREFIX+day+":preclose"
+    outbox = key+":telegram"
+    with store.transaction() as tx:
+        if tx.get(key) is not None:
+            return {"status":"already_recorded","day":day}
+    hours = int((cutoff-dt(session["open"])).total_seconds()//3600)
+    try:
+        findings = rank(history(cutoff),day,cutoff,daily_day=prior_day,
+                        min_session_hours=max(1,min(4,hours-1)))
+    except ProviderBatchFailure as exc:
+        return {"status":"provider_batch_failed","failed_batches":exc.count,"causes":exc.causes}
+    covered = sum(row["daily"]>=MIN_BARS and row["hourly"]>=9
+                  for row in findings["coverage"].values())
+    if covered<50:
+        return {"status":"coverage_insufficient","covered":covered}
+    report = dict(findings,day=day,daily_day=prior_day,asof=cutoff.isoformat(),orders=0)
+    with store.transaction() as tx:
+        if tx.get(key) is not None:
+            return {"status":"already_recorded","day":day}
+        tx.put(key,report)
+        if report["picks"]:
+            text = telegram(report).replace("SWING SCANNER SHADOW","PRE-CLOSE SWING WATCH",1)
+            text += f"\n완료 일봉 {prior_day} · 당일 완료 시간봉 기준"
+            tx.enqueue(outbox,{"text":text,"expires_at":close.isoformat()})
+    delivery = drain(store,send,prefix=outbox,now=utc(),limit=1) if report["picks"] else []
+    return {"status":"recorded","day":day,"selected":len(report["picks"]),
+            "delivery":[r["status"] for r in delivery],"orders":0}
 
 def telegram(report):
     lines=[f'MARKET FORGE | SWING SCANNER SHADOW {report["day"]}',
@@ -348,4 +394,13 @@ def install(app,storage,send):
             raise HTTPException(401,"Unauthorized")
         result=worker(storage(),send,utc())
         print("SWING_SCANNER_SHADOW "+json.dumps(result,sort_keys=True),flush=True)
+        return result
+
+    @app.get("/scanner/swing-preclose/worker")
+    def preclose_cron(request:Request):
+        secret=os.getenv("CRON_SECRET","")
+        if not secret or not hmac.compare_digest(request.headers.get("authorization",""),"Bearer "+secret):
+            raise HTTPException(401,"Unauthorized")
+        result=preclose_worker(storage(),send,utc())
+        print("SWING_PRECLOSE "+json.dumps(result,sort_keys=True),flush=True)
         return result
