@@ -210,4 +210,5 @@ def live_low_alert(tx,prefix,selected,bucket,now,end,should_send):
                        candidates=[dict(ticker=p["ticker"],direction=p["direction"],score=p["score"])
                                    for p in fresh]))
     tx.put(prefix+"early:live:history",events[-40:])
-    return dict(new=len(fresh),queued=bool(fresh),baseline=False)
+    return dict(new=len(fresh),queued=bool(fresh),baseline=False,
+                low_budget_remaining=budget-len(fresh),low_daily_limit_blocked=len(blocked))

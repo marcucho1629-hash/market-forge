@@ -739,3 +739,9 @@ install_v21_direction(app,storage,send_telegram)
 # V2.2: sent-only, research-only 3x1-minute weakening shadow. No Telegram.
 from scanner.v22_weakness_shadow import install as install_v22_weakness_shadow
 install_v22_weakness_shadow(app,storage)
+
+from scanner.technical_shadow import install as install_technical_shadow
+install_technical_shadow(app, storage)
+
+from scanner.catalyst_watch import install as install_catalyst_watch
+install_catalyst_watch(app, storage, send_telegram)

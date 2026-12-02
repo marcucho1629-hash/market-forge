@@ -5,7 +5,8 @@ import os
 from datetime import timedelta, time
 
 from fastapi import HTTPException, Request
-from .free_iex import DENVER, calendar, bounds, utc, api, DataError
+from .calendar import schedule
+from .free_iex import DENVER, ET, calendar, bounds, utc, api, DataError
 from .preopen.core import validate, stamp
 from .early_schedule_shadow import first_three_1m, flip_five_1m, prior_early_directions
 from .intraday_v3 import evaluate, select, change
@@ -19,13 +20,14 @@ from .early_underlyings import SYMBOLS
 def slot(now):
     local = now.astimezone(DENVER)
     t = local.replace(second=0,microsecond=0).time().replace(tzinfo=None)
-    if local.weekday() >= 5 or not time(5,30) <= t <= time(7,25):
+    if local.weekday() >= 5 or not time(5,30) <= t <= time(7,26):
         return None
-    if local.minute % 5 != 0:
+    delay = local.minute % 5
+    if delay > 1:
         return None
     return (local.date().isoformat(),
             local.replace(hour=5,minute=30,second=0,microsecond=0),
-            local.replace(second=0,microsecond=0))
+            local.replace(second=0,microsecond=0)-timedelta(minutes=delay))
 
 
 def sip_bars(symbols, frame, start, end):
@@ -100,12 +102,28 @@ def candidates(one,five,opened,cutoff):
     return picks[:5],len(last5)
 
 
+def market_session(now):
+    try:
+        market, _ = calendar(now)
+        return market
+    except DataError as exc:
+        if str(exc) not in ("alpaca_http_401", "alpaca_http_403"):
+            raise
+        # Account endpoint failures do not establish a market-data failure.
+        session = schedule(now.astimezone(ET).date().isoformat())
+        if not session["is_open"]:
+            return None
+        return {"date":session["date"],
+                **{field:stamp(session[field]).astimezone(ET).strftime("%H:%M")
+                   for field in ("open","close")}}
+
+
 def regular_open_handoff(store,now):
     """Record a clean 07:30 MT boundary; do not reuse premkt as RTH bars."""
     local=now.astimezone(DENVER)
     if local.weekday()>=5 or local.hour!=7 or local.minute!=30:
         return None
-    market,_=calendar(now)
+    market=market_session(now)
     if not market or market.get("date")!=local.date().isoformat():
         return {"status":"market_closed","orders":0}
     opened,_=bounds(market)
@@ -148,7 +166,7 @@ def worker(store,send,now):
     if not period: return {"status":"outside_schedule"}
     day,opened,cutoff=period
     try:
-        market,_=calendar(now)
+        market=market_session(now)
     except DataError as exc:
         return {"status":"calendar_api_error","error":str(exc)}
     if not market or market.get("date")!=day: return {"status":"market_closed"}
@@ -188,7 +206,7 @@ def worker(store,send,now):
             mode="WATCH_ONLY",options_quotes="UNVERIFIED",
             robinhood_eligibility="UNVERIFIED",selected=picks))
         tx.put(key,{"status":"scanned" if picks else "no_candidates","count":len(picks)})
-        if pending:
+        if pending and send is not None:
             m=now.astimezone(DENVER)
             lines=[f"MARKET FORGE AI | EARLY OPTIONS {m:%H:%M} MT",
                    "SIP 기초주식 모멘텀 · WATCH ONLY · 주문 아님",
@@ -200,7 +218,7 @@ def worker(store,send,now):
             tx.enqueue(PREFIX+day+":msg:"+cutoff.strftime("%H%M"),
                        {"text":"\n".join(lines),
                         "expires_at":(now+timedelta(minutes=5)).isoformat()})
-    sent=drain(store,send,prefix=PREFIX+day+":msg:",now=utc(),limit=3) if pending else []
+    sent=drain(store,send,prefix=PREFIX+day+":msg:",now=utc(),limit=3) if pending and send is not None else []
     return {"status":"scanned" if picks else "no_candidates","asof":cutoff.isoformat(),"candidates":len(picks),
             "new":len(pending),"feed":"SIP","options":"UNVERIFIED",
             "delivery_states":[d.get("status") for d in sent],"orders":0}
@@ -213,6 +231,7 @@ def install(app,storage,send):
         if not secret or not hmac.compare_digest(
               request.headers.get("authorization",""),"Bearer "+secret):
             raise HTTPException(401,"Unauthorized")
-        result = worker(storage(),send,utc())
+        delivery = None if os.getenv("VERCEL_ENV") == "preview" else send
+        result = worker(storage(),delivery,utc())
         print("EARLY_OPTIONS_0530 " + json.dumps(result,sort_keys=True),flush=True)
         return result

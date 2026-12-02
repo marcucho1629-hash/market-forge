@@ -1,5 +1,6 @@
 """Swing Scanner Shadow strict, independent candidate diagnostics."""
-import math,tempfile,unittest
+import json,math,tempfile,unittest
+from pathlib import Path
 from datetime import datetime,timedelta,timezone
 from unittest.mock import patch
 from scanner.store import Store
@@ -11,6 +12,23 @@ NOW=CLOSE+timedelta(minutes=25)
 
 
 class Preclose(unittest.TestCase):
+    def test_cron_covers_exchange_preclose_including_daylight_saving_early_close(self):
+        config = json.loads((Path(__file__).resolve().parents[1]/"vercel.json").read_text())
+        schedules = [entry["schedule"] for entry in config["crons"]
+                     if entry["path"] == "/scanner/swing-preclose/worker"]
+        self.assertEqual(len(schedules), 1)
+        minute_range, hours, month_day, month, weekdays = schedules[0].split()
+        first, last = map(int, minute_range.split("-"))
+        self.assertEqual((month_day, month, weekdays), ("*", "*", "1-5"))
+        for day, utc_hour in (("2025-07-03", 16), ("2026-11-27", 17),
+                              ("2026-07-07", 19), ("2026-12-01", 20)):
+            with self.subTest(day=day):
+                cutoff = s.dt(s.schedule(day)["close"]) - timedelta(minutes=5)
+                self.assertEqual((cutoff.hour, cutoff.minute), (utc_hour, 55))
+                self.assertIn(cutoff.hour, map(int, hours.split(",")))
+                self.assertLessEqual(first, cutoff.minute)
+                self.assertGreaterEqual(last, cutoff.minute)
+
     def test_rank_excludes_current_daily_bar_and_incomplete_hour(self):
         cutoff = CLOSE-timedelta(minutes=5)
         unfinished = dict(hourly()[-1],t=(cutoff-timedelta(minutes=25)).isoformat())
@@ -27,8 +45,8 @@ class Preclose(unittest.TestCase):
                                 ("2026-07-07", 20)):
             close = datetime.fromisoformat(day).replace(hour=close_hour,tzinfo=timezone.utc)
             cutoff = close-timedelta(minutes=5)
-            finding = dict(picks=[dict(ticker="NVDA",horizon="2-3",direction="BULLISH",
-                score=75,price=100,chase="LOW",relative_spy_5d_pct=1)],
+            finding = dict(picks=[dict(ticker="NVDA",horizon="2-5",direction="BULLISH",
+                score=85,price=100,chase="LOW",relative_spy_5d_pct=1)],
                 reason_counts={},coverage={str(i):dict(daily=60,hourly=9) for i in range(50)})
             with self.subTest(day=day), tempfile.TemporaryDirectory() as tmp:
                 store = Store(tmp+"/preclose.sqlite")
@@ -39,7 +57,7 @@ class Preclose(unittest.TestCase):
                                      "outside_preclose_window")
                     self.assertEqual(s.preclose_worker(store,sends.append,cutoff)["delivery"],["sent"])
                     self.assertEqual(s.preclose_worker(store,sends.append,cutoff)["status"],"already_recorded")
-                    history.assert_called_once_with(cutoff)
+                    history.assert_called_once_with(cutoff,preclose=True)
                     self.assertLess(rank.call_args.kwargs["daily_day"],day)
                 self.assertEqual(len(sends),1)
                 with store.transaction() as tx:

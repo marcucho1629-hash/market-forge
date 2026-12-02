@@ -36,7 +36,7 @@ MAX_DETAILS=40
 LIVE_START="2026-11-18"
 LIVE_PREFIX="early-direction-live:"
 MAX_LIVE_DAILY=10
-LIVE_PER_STAGE={"MOMENTUM_0733":4,"POSSIBLE_FLIP_0735":2,
+LIVE_PER_STAGE={"POSSIBLE_FLIP_0735":2,
                 "CONFIRM_0740":2,"EARLY_150_0745":3}
 
 def fetch_universe(symbols,frame,start,end):
@@ -171,7 +171,7 @@ def prior_early_directions(tx, day):
     return prior
 
 
-def direction_candidates(stage,rows,previous):
+def direction_candidates(stage,rows,previous,*,momentum_per_side=5):
     """Conservative directional notifications, never entry or trade authorization."""
     approved={
         "MOMENTUM_0733":{"EARLY_MOMENTUM_PRELIM"},
@@ -208,7 +208,7 @@ def direction_candidates(stage,rows,previous):
         # Prevent one side from crowding out every candidate on the other.
         picks=[]
         for side in ("BULLISH","BEARISH"):
-            picks.extend([r for r in pool if r["side"]==side][:2])
+            picks.extend([r for r in pool if r["side"]==side][:momentum_per_side])
         return picks
     return pool[:LIVE_PER_STAGE[stage]]
 
@@ -427,7 +427,8 @@ def extra_momentum(store, now, send=None):
     with store.transaction() as tx:
         if tx.get(key):return dict(status="already_captured",stage=stage)
         if send is not None and 0<=(observed-cutoff).total_seconds()<=180:
-            picks=direction_candidates("MOMENTUM_0733",rows,prior_early_directions(tx,day))
+            picks=direction_candidates("MOMENTUM_0733",rows,prior_early_directions(tx,day),
+                                       momentum_per_side=2)
             if picks:
                 msg=direction_message("MOMENTUM_0733",picks,observed,cutoff)
                 msg=msg.replace("EARLY MOMENTUM ·",("PREMARKET SIP" if pre else "RTH IEX")+" EARLY MOMENTUM ·",1)

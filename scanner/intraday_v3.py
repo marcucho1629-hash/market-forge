@@ -423,6 +423,8 @@ def worker(store,send,now):
                     telegram_queued=(should_send and day < "2026-11-23"),delivery=delivery,bigdata_calls=0,
                     early_new=early.get("new",0),early_queued=early.get("queued",False),
                     early_delivery=early_delivery,early_error=early.get("error"),
+                    low_budget_remaining=early.get("low_budget_remaining"),
+                    low_daily_limit_blocked=early.get("low_daily_limit_blocked",0),
                     v32_capture=research_capture,v33_capture=v33_research,
                     v34_capture=v34_research,v35_research=v35_research,
                     choppy_count=snap["quality_counts"].get("choppy_chart",0),
@@ -473,7 +475,7 @@ def install(app,storage,send):
         # Sanitized operational receipt. No token, chat ID, prices or tickers.
         safe={k:result.get(k) for k in ("status","asof","ready","bullish","bearish",
                                         "telegram_queued","bigdata_calls",
-                                        "early_new","early_queued")}
+                                        "early_new","early_queued","low_budget_remaining","low_daily_limit_blocked")}
         safe["delivery_states"]=[x.get("status") for x in result.get("delivery",[])]
         early_outputs=(result.get("delivery",[]) if result.get("status")=="early_open_scanned"
                        else result.get("early_delivery",[]))

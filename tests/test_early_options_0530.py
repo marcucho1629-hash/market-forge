@@ -60,6 +60,16 @@ class EarlyOptions0530Test(unittest.TestCase):
                 self.assertEqual(scanner.worker(store,None,now)["status"],"already_scanned")
                 fetch.assert_not_called()
 
+    def test_retry_uses_same_closed_bar_and_account_calendar_401_falls_back(self):
+        now=mt("2026-12-01",5,36)
+        self.assertEqual(scanner.slot(now)[2],mt("2026-12-01",5,35,0))
+        with patch.object(scanner,"calendar",side_effect=scanner.DataError("alpaca_http_401")):
+            session=scanner.market_session(now)
+            self.assertEqual(session,{"date":"2026-12-01","open":"09:30","close":"16:00"})
+        with patch.object(scanner,"calendar",side_effect=scanner.DataError("alpaca_http_429")):
+            with self.assertRaisesRegex(scanner.DataError,"alpaca_http_429"):
+                scanner.market_session(now)
+
     def test_initial_5min_preliminary_watch_not_option_trade(self):
         start=mt("2026-11-24",5,30,0)
         cutoff=start+timedelta(minutes=5)
