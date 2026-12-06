@@ -31,6 +31,7 @@ TARGETS={"MOMENTUM_0733":(33,"1Min",3),
 STEP_BY_MINUTE={minute+retry:step for step,(minute,_,__) in TARGETS.items()
                 for retry in (0,1)}
 MIN_UNIVERSE_VALID=50
+MIN_PREMARKET_VALID=10  # Existing 07:25 complete-symbol floor.
 MIN_IEX_NOTIONAL=60000
 MAX_DETAILS=40
 LIVE_START="2026-11-18"
@@ -416,7 +417,7 @@ def extra_momentum(store, now, send=None):
             market=fetch_universe(symbols,"1Min",start,cutoff)
         complete={s:b for s,raw in market.items()
                   if (b:=_complete(raw,1,start,cutoff)) is not None}
-        minimum=max(2,(len(symbols)+2)//3) if pre else MIN_UNIVERSE_VALID
+        minimum=MIN_PREMARKET_VALID if pre else MIN_UNIVERSE_VALID
         if "SPY" not in complete or len(complete)<minimum:
             return dict(status="insufficient_complete_bars",stage=stage,valid_symbols=len(complete))
         rows=first_three_1m(complete)

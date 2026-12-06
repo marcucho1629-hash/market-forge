@@ -14,6 +14,7 @@ from .preopen.core import config, stamp
 from .store import drain
 
 PREFIX = "catalyst-watch:"
+PAID_INTAKE_ENABLED = False
 MIN_SCORE = 80
 MAX_AGE = timedelta(hours=3)
 
@@ -50,7 +51,8 @@ def worker(store, send, now):
     with store.transaction() as tx:
         if tx.get(key) is not None:
             return {"status": "already_scanned", "asof": key[len(PREFIX):]}
-    intake = collect(store, session["date"], cutoff, now, core_symbols)
+    intake = (collect(store, session["date"], cutoff, now, core_symbols) if PAID_INTAKE_ENABLED
+              else {"api_status": "paid_intake_disabled", "bigdata_api_calls": 0})
     with store.transaction() as tx:
         previous = tx.get(key)
         if previous is not None:

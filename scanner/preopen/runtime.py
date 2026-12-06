@@ -69,7 +69,7 @@ def capture(store, now, session, prior, c):
     start = opened.astimezone(ET).replace(hour=8,minute=0,second=0,microsecond=0).astimezone(timezone.utc)
     cutoff = opened - timedelta(minutes=10)
     with store.transaction() as tx: seeds = tx.get(PREFIX+day+':seed')
-    if seeds is None:
+    if seeds is None or set(seeds["bars"]) != set(c["symbols"]):
         if not prior: raise DataError('prior_session_missing')
         po, pc = bounds(prior)
         ps = po.astimezone(ET).replace(hour=8,minute=0).astimezone(timezone.utc)

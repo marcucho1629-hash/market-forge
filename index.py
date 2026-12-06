@@ -194,7 +194,9 @@ def status():
                                for r in (universe or {}).get('bullish',[])+(universe or {}).get('bearish',[]))
         provider=provider_name()
         configured=(bool(os.getenv('APCA_API_KEY_ID') and os.getenv('APCA_API_SECRET_KEY')
-                         and os.getenv('SCANNER_MASTER_UNIVERSE')) if provider=='alpaca'
+                         and (os.getenv('APCA_API_BASE_URL', 'https://paper-api.alpaca.markets').rstrip('/')
+                              == 'https://paper-api.alpaca.markets' or os.getenv('SCANNER_MASTER_UNIVERSE')))
+                    if provider=='alpaca'
                     else bool(os.getenv('SCANNER_DATA_URL') and os.getenv('SCANNER_DATA_TOKEN')))
         return {'mode':os.getenv('SCANNER_MODE','silent'),'storage':'ready','universe':universe,
                 'provider':provider,'provider_configured':configured,

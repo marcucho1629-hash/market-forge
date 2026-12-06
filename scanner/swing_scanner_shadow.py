@@ -1,7 +1,7 @@
 """Independent swing discovery WATCH from native Alpaca IEX Day + RTH Hour bars.
 
 This is research-only and cannot create Swing PLAN/ENTRY, orders or DAY alerts.
-It shares the existing 100-symbol Swing bank universe, but no chart bank alert
+It uses the shared equity universe, but no chart bank alert
 is required to collect its own market data or publish a WATCH summary.
 """
 import hmac,html,json,math,os
@@ -17,10 +17,10 @@ from .catalyst_watch import evidence_for
 from .free_iex import DENVER,auth,utc,DataError
 from .preopen.runtime import fetch
 from .store import drain
-from .swing_compare import BANKS
+from .early_underlyings import SYMBOLS
 
 PREFIX="swing-scan-shadow-v1:"
-UNIVERSE=sorted({s for bank in BANKS.values() for s in bank})
+UNIVERSE=list(SYMBOLS)
 HORIZONS=("2-3","5-10")
 PRECLOSE_HORIZONS=("Overnight","2-5","5-10")
 MAX_PER_SIDE=5
@@ -400,7 +400,7 @@ def worker(store,send,now):
 def install(app,storage,send):
     @app.get("/swing-scanner-shadow",response_class=HTMLResponse)
     def panel():
-        return '<meta charset="utf-8"><h2>SWING SCANNER SHADOW | 2~3 / 5~10 거래일</h2><p>IEX 일봉+정규장 1시간봉 · 100종목 연구용</p><form method="post" action="/swing-scanner-shadow/control"><input type="password" name="secret" required placeholder="기존 웹훅 키"><button name="action" value="status">저장된 후보</button><button name="action" value="preview">마지막 거래일 새로 분석 (Telegram 없음)</button></form><p>기존 MC·SCMP·X·SX·Swing 알림 변경 없음</p>'
+        return '<meta charset="utf-8"><h2>SWING SCANNER SHADOW | 2~3 / 5~10 거래일</h2><p>IEX 일봉+정규장 1시간봉 · Core Equity 연구용</p><form method="post" action="/swing-scanner-shadow/control"><input type="password" name="secret" required placeholder="기존 웹훅 키"><button name="action" value="status">저장된 후보</button><button name="action" value="preview">마지막 거래일 새로 분석 (Telegram 없음)</button></form><p>기존 MC·SCMP·X·SX·Swing 알림 변경 없음</p>'
     @app.post("/swing-scanner-shadow/control",response_class=HTMLResponse)
     async def control(request:Request):
         raw=await request.body()

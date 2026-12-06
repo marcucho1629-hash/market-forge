@@ -150,8 +150,9 @@ def worker(store, now):
     local = cutoff.astimezone(DENVER)
     focused = local.hour >= 10
     # Before 10 MT the three-minute sweep still covers the entire universe.
-    symbols = tracked_symbols(config()["symbols"]) if full else [
-        s for s, saved in state.items() if focused and saved.get("warning")
+    universe = tracked_symbols(config()["symbols"])
+    symbols = universe if full else [
+        s for s in universe if focused and (saved := state.get(s, {})).get("warning")
         and timedelta(0) < cutoff - stamp(saved["warning"]) <= 12 * MINUTE]
     if not symbols:
         return {"status": "no_focused_candidates"}

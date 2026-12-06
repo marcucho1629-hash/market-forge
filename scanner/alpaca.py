@@ -36,8 +36,12 @@ class AlpacaProvider:
         self.base = os.getenv('APCA_API_BASE_URL', 'https://paper-api.alpaca.markets').rstrip('/')
         if self.base not in CALENDAR_HOSTS:
             raise AlpacaError('APCA_API_BASE_URL must be an official Alpaca paper or live host')
-        self.master = tickers(os.getenv('SCANNER_MASTER_UNIVERSE', ''))
-        if len(self.master)>100:
+        if self.base == 'https://paper-api.alpaca.markets':
+            from .early_underlyings import SYMBOLS
+            self.master = tickers(','.join(SYMBOLS))
+        else:
+            self.master = tickers(os.getenv('SCANNER_MASTER_UNIVERSE', ''))
+        if self.base != 'https://paper-api.alpaca.markets' and len(self.master)>100:
             raise AlpacaError('This serverless adapter supports at most 100 Master Universe symbols')
         self.sectors = json.loads(os.getenv('SCANNER_SECTOR_MAP', '{}'))
         if not isinstance(self.sectors, dict) or any(
