@@ -20,12 +20,12 @@ from .v2 import research_report
 PREFIX = 'preopen-watch-v1:'
 
 
-def fetch(symbols, timeframe, start, end):
+def fetch(symbols, timeframe, start, end, feed='iex'):
     result = {s: [] for s in symbols}
     token = None
     seen = set()
     for _ in range(12):
-        params = dict(symbols=','.join(symbols), timeframe=timeframe, start=start.isoformat(), end=end.isoformat(), feed='iex', adjustment='raw', sort='asc', limit=10000)
+        params = dict(symbols=','.join(symbols), timeframe=timeframe, start=start.isoformat(), end=end.isoformat(), feed=feed, adjustment='raw', sort='asc', limit=10000)
         if token: params['page_token'] = token
         data = api('/v2/stocks/bars', params)
         if not isinstance(data.get('bars'), dict): raise DataError('bars_invalid')
@@ -39,12 +39,12 @@ def fetch(symbols, timeframe, start, end):
     raise DataError('pagination_incomplete')
 
 
-def batches(symbols, start, end, frames):
+def batches(symbols, start, end, frames, feed='iex'):
     jobs = [(symbols[i:i+50], frame) for i in range(0,len(symbols),50) for frame in frames]
     def one(job):
         syms, frame = job
         try:
-            values = fetch(syms, frame, start, end)
+            values = fetch(syms, frame, start, end, feed)
             return syms, frame, values, None, utc().isoformat()
         except Exception as e:
             # No exception URLs, auth headers, or credentials enter the audit log.
@@ -82,7 +82,8 @@ def capture(store, now, session, prior, c):
     end = min(now-timedelta(seconds=2), cutoff)
     end = end.replace(second=0,microsecond=0)-timedelta(minutes=end.minute%5)
     snapshot = dict(start=start.isoformat(), end=end.isoformat(), cutoff=cutoff.isoformat(), symbols={}, config_hash=config_hash(c))
-    for syms, frame, data, error, received in batches(c['symbols'], start, end, ['1Min','5Min']):
+    for syms, frame, data, error, received in batches(
+            c['symbols'], start, end, ['1Min','5Min'], c.get('premarket_feed', 'iex')):
         for s in syms:
             item = snapshot['symbols'].setdefault(s, dict(errors={}, received={}, seed=seeds['bars'].get(s,[])))
             item[frame] = data.get(s,[]); item['received'][frame] = received
@@ -134,13 +135,15 @@ def build_report(store, day, cutoff, c):
                 quality_reason_counts=dict(Counter(reason for r in rows for reason in r.get('reasons', []))),
                 rows=rows, selected=rank(rows,c),
                 prior_rth_context=prior_context,
-                news_calls=0, feed='iex', strict_minute_pass=sum(r.get('strict_minute_policy_pass',False) for r in rows))
+                news_calls=0, feed=c.get('premarket_feed', 'iex'),
+                strict_minute_pass=sum(r.get('strict_minute_policy_pass',False) for r in rows))
 
 
 def message(report, now):
     mt = stamp(report['cutoff']).astimezone(DENVER)
     lines = ['MARKET FORGE AI | PRE-OPEN SCANNER', f'{report["day"]} 07:20 MT / 09:20 ET',
-             'RESEARCH / WATCH ONLY · 실제 진입 신호 아님', 'IEX 단일 거래소 · Catalyst UNKNOWN',
+             'RESEARCH / WATCH ONLY · 실제 진입 신호 아님',
+             ('SIP · Catalyst UNKNOWN' if report.get('feed') == 'sip' else 'IEX 단일 거래소 · Catalyst UNKNOWN'),
              f'조회 {len(report["rows"])}종목 · 선정 {len(report["selected"])}종목',
              '데이터: '+', '.join(f'{k} {v}' for k,v in report['quality_counts'].items()),
              f'발송 {now.astimezone(DENVER):%H:%M:%S} MT'+(' · DELAYED' if now > stamp(report['cutoff'])+timedelta(minutes=1) else '')]
@@ -200,6 +203,11 @@ def worker(store,send,now):
     local=now.astimezone(DENVER)
     if local.weekday()>4 or local.hour!=7 or not 10<=local.minute<=24:
         return dict(status='outside_preopen_window')
+    feed = os.getenv('PREOPEN_MARKET_DATA_FEED', 'iex')
+    if feed not in {'iex', 'sip'}:
+        return dict(status='invalid_premarket_feed')
+    if feed == 'sip':
+        c = dict(c, premarket_feed=feed)
     with store.transaction() as tx:
         if not tx.get(PREFIX+'control',{}).get('enabled'): return dict(status='disabled')
         lease=tx.get(PREFIX+'lease',{})

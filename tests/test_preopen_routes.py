@@ -47,6 +47,25 @@ class Routes(unittest.TestCase):
         self.assertEqual(self.post('enable').status_code,200)
         with self.store.transaction() as tx:self.assertTrue(tx.get(r.PREFIX+'control')['enabled'])
 
+    def test_sip_capture_preserves_iex_seed_and_default_config(self):
+        now = r.stamp('2026-12-03T14:19:01Z')
+        today = {'date': '2026-12-03', 'open': '09:30', 'close': '16:00'}
+        prior = dict(today, date='2026-12-02')
+        with self.store.transaction() as tx:
+            tx.put(r.PREFIX+'control', {'enabled': True})
+        with patch.dict(os.environ, {'PREOPEN_MARKET_DATA_FEED': 'sip'}), patch.object(
+                r, 'session_info', return_value=(today, prior)), patch.object(
+                r, 'batches', return_value=[]) as batches:
+            self.assertEqual(r.worker(self.store, self.send, now)['status'], 'captured')
+        seed_call, session_call = batches.call_args_list
+        self.assertEqual(seed_call.args[3:], (['5Min'],))
+        self.assertEqual(session_call.args[3:], (['1Min', '5Min'], 'sip'))
+        with self.store.transaction() as tx:
+            keys = tx.get(r.PREFIX+'2026-12-03:captures')
+            snapshot = tx.get(keys[0])
+        self.assertNotEqual(snapshot['config_hash'], r.config_hash(r.config()))
+        self.send.assert_not_called()
+
     def test_connect_once_and_disable(self):
         self.post('connect');self.post('connect');self.assertEqual(self.send.call_count,1)
         self.post('disable')

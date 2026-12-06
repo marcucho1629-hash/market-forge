@@ -3,7 +3,7 @@ import json
 import os
 import re
 from datetime import timedelta
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, DecimalException
 
 import requests
 
@@ -75,6 +75,8 @@ def preview_status(core_symbols):
 
 
 def collect(store, session, cutoff, now, core_symbols):
+    if os.getenv("BIGDATA_PAID_SEARCH_ENABLED") != "true":
+        return {"api_status": "paid_search_disabled", "bigdata_api_calls": 0}
     key = os.getenv("BIGDATA_API_KEY")
     if not key:
         return {"api_status": "api_key_missing", "bigdata_api_calls": 0}
@@ -86,10 +88,10 @@ def collect(store, session, cutoff, now, core_symbols):
         if (not isinstance(mapping, dict) or set(mapping) != set(core_symbols)
                 or not all(isinstance(v, str) and re.fullmatch(r"[A-Za-z0-9]{1,64}", v)
                            for v in mapping.values())
-                or not prices or any(not p.is_finite() or p < 0 for p in prices.values())
+                or not prices or any(not p.is_finite() or p <= 0 for p in prices.values())
                 or not ceiling.is_finite() or not 0 < ceiling <= DAILY_CENTS / 35):
             raise ValueError()
-    except (ValueError, TypeError, AttributeError, InvalidOperation):
+    except (ValueError, TypeError, AttributeError, DecimalException):
         return {"api_status": "coverage_or_prepaid_rate_configuration_missing", "bigdata_api_calls": 0}
 
     headers = {"X-API-KEY": key}
@@ -132,13 +134,17 @@ def collect(store, session, cutoff, now, core_symbols):
         if response.status_code == 200:
             data = response.json()
             metadata = data["metadata"]
-            usage = metadata["usage"]
+            usage = data.get("usage", metadata.get("usage"))
+            if "usage" in data and "usage" in metadata and usage != metadata["usage"]:
+                raise ValueError()
             if not isinstance(usage, dict) or not usage or usage.keys() - prices.keys():
                 raise ValueError()
             counts = {k: Decimal(str(v)) for k, v in usage.items()}
             if any(not v.is_finite() or v < 0 for v in counts.values()):
                 raise ValueError()
             cost = sum((counts[k] * prices[k] for k in counts), Decimal(0))
+            if not cost.is_finite():
+                raise ValueError()
             receipt.update(api_status="cost_bound_exceeded" if cost > ceiling else "api_success",
                            request_id=metadata["request_id"], usage=usage, charge_cents=str(cost),
                            bigdata_cost_usd=float(cost / 100))
@@ -155,7 +161,7 @@ def collect(store, session, cutoff, now, core_symbols):
             imported = import_documents(store, list(docs.values()), now)["documents"] if docs else []
             receipt.update(documents=len(imported), new_documents=sum(not d["duplicate"] for d in imported),
                            duplicate_documents=sum(d["duplicate"] for d in imported))
-    except (KeyError, TypeError, AttributeError, ValueError, InvalidOperation, requests.RequestException):
+    except (KeyError, TypeError, AttributeError, ValueError, DecimalException, requests.RequestException):
         if receipt["api_status"] in ("api_success", "cost_bound_exceeded"):
             receipt["ingestion_error"] = "invalid_provider_documents"
     with store.transaction() as tx:
