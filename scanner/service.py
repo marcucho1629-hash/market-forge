@@ -2,6 +2,7 @@ from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
+from .delivery_class import SignalClass
 from .core import (ET, VERSION, Config, State, bars_from, evaluate, rank_and_activate,
                    select_universe, stamp, market_context)
 
@@ -110,7 +111,7 @@ class Scanner:
                 tx.event(id,day,event)
                 tx.put(f'state:{day}:{d.ticker}',asdict(states[d.ticker]))
                 if not self.silent and (d.selected or d.action in ('X','HX','SX')):
-                    tx.enqueue(id,{'text':format_signal(d)})
+                    tx.enqueue(id,{'text':format_signal(d), 'signal_class':SignalClass.CORE150})
                 # Store closed bars for point-in-time 15/30m comparison, excluding premarket.
                 for b in bars:
                     if op < b.end <= cl:

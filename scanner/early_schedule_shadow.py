@@ -10,6 +10,7 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from fastapi import HTTPException,Request
+from .delivery_class import SignalClass
 from .free_iex import DENVER,calendar,bounds,utc
 from .preopen.core import config,validate,stamp
 from .preopen.runtime import fetch
@@ -292,7 +293,9 @@ def worker(store,now,send=None):
                 if picks:
                     msg=direction_message(step,picks,observed_at,cutoff)
                     alert_id=LIVE_PREFIX+study_day+":"+step
-                    tx.enqueue(alert_id,dict(text=msg,expires_at=(observed_at+
+                    tx.enqueue(alert_id,dict(text=msg,
+                                             signal_class=SignalClass.EARLY_MOMENTUM if step=="MOMENTUM_0733" else None,
+                                             expires_at=(observed_at+
                                               timedelta(minutes=3)).isoformat()))
                     live_picks=[dict(ticker=p["ticker"],side=p["side"],
                                      price=p["price"],state=p["state"],

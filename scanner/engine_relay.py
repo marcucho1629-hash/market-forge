@@ -1,6 +1,7 @@
 """Relay chart-engine events; never synthesize an entry from a score."""
 import hashlib,json
 from datetime import timedelta
+from .delivery_class import SignalClass, TRADINGVIEW_ACTIONS
 from .core import stamp, ET
 from .calendar import current_session
 from .live_signals import normalize as legacy_normalize, VERSION as LEGACY, DENVER
@@ -79,7 +80,14 @@ def ingest(store, data, now):
                 prior = tx.get(identity)
                 if prior:
                     if kind == 'closed':
+                        first_confirmation = not prior.get('confirmed') and not prior.get('confirmed_at')
                         prior['confirmed_at'] = now.isoformat(); tx.put(identity, prior)
+                        if first_confirmation and enabled and market_open and action in TRADINGVIEW_ACTIONS:
+                            tx.enqueue(identity + ':subscriber', {
+                                'text': f'⚡ {r["ticker"]} {action} · 5분봉 확정\n${r["price"]:.2f}',
+                                'expires_at': (stamp(r['observed_at']) + timedelta(seconds=30)).isoformat(),
+                                'signal_class': SignalClass.TRADINGVIEW, 'subscriber_only': True,
+                            })
                     rowlog['events'].append({'id':identity,'action':action,'result':'already_observed'})
                     continue
                 event = {'id':identity,'action':action,'ticker':r['ticker'],'feed':r['feed'],
@@ -94,7 +102,9 @@ def ingest(store, data, now):
                     label = '5분봉 확정' if kind=='closed' else '미확정'
                     at = stamp(r['observed_at']).astimezone(DENVER).strftime('%H:%M:%S')
                     text = f'{icon} {r["ticker"]} {code} · {direction}\n${r["price"]:.2f} · 차트 엔진 {action}\n감지 {at} 덴버 · {label}'
-                    tx.enqueue(identity, {'text':text, 'expires_at':(stamp(r['observed_at'])+timedelta(seconds=30)).isoformat(), **event})
+                    tx.enqueue(identity, {'text':text, 'expires_at':(stamp(r['observed_at'])+timedelta(seconds=30)).isoformat(), **event,
+                                          'signal_class': SignalClass.TRADINGVIEW
+                                          if kind == 'closed' and action in TRADINGVIEW_ACTIONS else None})
                 tx.put(identity,event)
                 tx.event(identity,session['date'],{'source':'mf131_event',**event})
                 rowlog['events'].append(event)

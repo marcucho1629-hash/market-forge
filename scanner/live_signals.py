@@ -2,6 +2,7 @@
 import hashlib,json
 from datetime import timedelta
 from zoneinfo import ZoneInfo
+from .delivery_class import SignalClass, TRADINGVIEW_ACTIONS
 from .core import stamp,finite,ET
 from .chart_news import assess,UNIVERSE
 from .calendar import current_session
@@ -105,7 +106,8 @@ def reconcile(tx,key,state):
 def queue(tx,key,state,r,code,rank,reason,early,now,session,next_state):
     identity='mf130:'+hashlib.sha256((key+r['observed_at']+code+str(rank)).encode()).hexdigest()
     expiry=min(stamp(session['close'])+timedelta(minutes=5),now+timedelta(seconds=60))
-    tx.enqueue(identity,{'text':message(r,code,rank,reason,early),'expires_at':expiry.isoformat(),'ticker':r['ticker'],'code':code,'session':session['date'],'observed_at':r['observed_at']})
+    tx.enqueue(identity,{'text':message(r,code,rank,reason,early),'expires_at':expiry.isoformat(),'ticker':r['ticker'],'code':code,'session':session['date'],'observed_at':r['observed_at'],
+                         'signal_class':SignalClass.TRADINGVIEW if code in TRADINGVIEW_ACTIONS and not early else None})
     state['pending']={'id':identity,'next':next_state}
     tx.put(key,state)
     return identity

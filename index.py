@@ -1,3 +1,4 @@
+import hashlib
 import hmac
 import logging
 import os
@@ -14,6 +15,8 @@ from scanner.service import Scanner, log_tradingview
 from scanner.provider import get_provider, provider_name
 from scanner.alpaca import AlpacaError, AlpacaProvider, tickers
 from scanner.comparison import compare
+from scanner.delivery_class import SignalClass, TRADINGVIEW_ACTIONS
+from scanner.telegram_delivery import deliver as deliver_telegram
 
 log=logging.getLogger('market_forge')
 app=FastAPI(title='Market Forge AI')
@@ -92,7 +95,7 @@ def engine():
                    silent=os.getenv('SCANNER_MODE','silent')!='live')
 
 
-def send_telegram(msg):
+def send_telegram(msg, *, signal_class=None, event_key=None):
     # Final notification-only gate. Applies to supported legacy / DAY / test
     # new-entry message formats without altering Pine, exits, or trade state.
     from scanner.top20_entry_gate import entry_from_text, telegram_decision
@@ -103,14 +106,23 @@ def send_telegram(msg):
             log.info('TOP20_ENTRY_FILTERED ticker=%s action=%s reason=%s',
                      decision.get('ticker'),decision.get('code'),decision.get('reason'))
             return TOP20_ENTRY_FILTERED
-    token,chat=os.getenv('TELEGRAM_BOT_TOKEN'),os.getenv('TELEGRAM_CHAT_ID')
-    if not token or not chat: raise RuntimeError('Telegram configuration missing')
-    response=requests.post(f'https://api.telegram.org/bot{token}/sendMessage',
-                           json={'chat_id':chat,'text':msg},timeout=20)
-    if response.status_code!=200 or not response.json().get('ok'):
-        # Never print a URL containing the bot token or the full Telegram response.
-        raise RuntimeError('Telegram delivery failed')
-    return response.status_code
+    if (signal_class is not None and event_key and os.getenv('VERCEL_ENV') != 'preview'
+            and os.getenv('TELEGRAM_SUBSCRIBER_CHAT_ID')):
+        # Claim before the network attempt. An ambiguous Telegram result must not replay.
+        try:
+            key = 'telegram:subscriber:webhook:' + hashlib.sha256(event_key.encode()).hexdigest()
+            with storage().transaction() as tx:
+                if tx.get(key):
+                    signal_class = None
+                else:
+                    tx.put(key, True)
+        except Exception:
+            log.warning('Telegram subscriber deduplication unavailable')
+            signal_class = None
+    return deliver_telegram(msg, signal_class=signal_class)
+
+
+send_telegram.subscriber_only = send_telegram
 
 
 def legacy_message(data):
@@ -165,7 +177,14 @@ def webhook(data:dict):
         log_status='unavailable'
         log.warning('TradingView comparison log unavailable')
     ticker,action,msg=legacy_message(data)
-    try: status=send_telegram(msg)
+    try:
+        if (secret and action in TRADINGVIEW_ACTIONS and not data.get('test')
+                and not data.get('shadow') and data.get('confirmed') is not False):
+            identity = data.get('event_id') or data.get('bar_end')
+            event_key = f'{ticker}:{action}:{identity}' if isinstance(identity, str) and identity else None
+            status=send_telegram(msg, signal_class=SignalClass.TRADINGVIEW, event_key=event_key)
+        else:
+            status=send_telegram(msg)
     except Exception:
         raise HTTPException(502,'Telegram delivery failed') from None
     from scanner.store import TOP20_ENTRY_FILTERED

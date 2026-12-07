@@ -8,6 +8,7 @@ import json
 import os
 from datetime import datetime, timedelta
 from fastapi import HTTPException, Request
+from .delivery_class import SignalClass
 from .free_iex import DENVER, utc
 from .store import drain
 
@@ -276,6 +277,7 @@ def monitor_worker(store, send, now):
         if outgoing:
             key = prefix + "monitor:msg:" + bucket
             tx.enqueue(key, dict(text=flip_text(now, cutoff, outgoing),
+                                 signal_class=SignalClass.DIRECTION_MONITOR,
                                  expires_at=(now + timedelta(minutes=4)).isoformat()))
             notices.append(dict(at=now.isoformat(), cutoff=cutoff.isoformat(),
                                 id=key, items=outgoing))

@@ -5,6 +5,8 @@ import sqlite3
 from contextlib import contextmanager
 from datetime import datetime, timezone
 
+from .delivery_class import ClassifiedMessage
+
 class TelegramEntryFiltered:
     """Explicit outbox result: no Telegram API call was attempted."""
 
@@ -102,8 +104,16 @@ def drain(store,send,limit=5,prefix=None,now=None,clock=None):
             tx.execute("UPDATE mf_outbox SET status='attempting' WHERE id=?",(id,))
         send_started_at = clock().isoformat()
         try:
-            result=send(json.loads(payload)['text'])
-            status='filtered_top20' if result is TOP20_ENTRY_FILTERED else 'sent'
+            text = decoded['text']
+            if decoded.get('signal_class'):
+                text = ClassifiedMessage(text, decoded['signal_class'],
+                                         decoded.get('subscriber_only', False))
+            sender = getattr(send, 'subscriber_only', None) if decoded.get('subscriber_only') else send
+            if sender is None:
+                status = 'skipped'
+            else:
+                result = sender(text)
+                status = 'filtered_top20' if result is TOP20_ENTRY_FILTERED else 'sent'
         except Exception:
             status='uncertain_or_failed'
         send_completed_at = clock().isoformat()

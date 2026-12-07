@@ -10,6 +10,7 @@ import uuid
 from collections import Counter
 from datetime import datetime,timedelta
 
+from .delivery_class import SignalClass
 from .free_iex import DENVER
 from .preopen.core import validate
 from .store import drain
@@ -196,6 +197,7 @@ def live_low_alert(tx,prefix,selected,bucket,now,end,should_send):
         tx.put(prefix+"early:sent",sent)
         tx.enqueue(prefix+"early:live:msg:"+str(bucket),dict(
             text=live_watch_text(fresh,now,end),
+            signal_class=SignalClass.CORE150,
             expires_at=(now+timedelta(minutes=7)).isoformat()))
     events=tx.get(prefix+"early:live:history",[])
     events.append(dict(at=now.isoformat(),asof=end.isoformat(),new=len(fresh),
