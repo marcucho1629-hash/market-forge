@@ -25,6 +25,19 @@ def seed(direction=1, volume=5000, count=78):
 
 
 class PriorContext(unittest.TestCase):
+    def test_black_friday_uses_exchange_close_and_rejects_post_close_bars(self):
+        from scanner.calendar import schedule
+
+        day = "2026-11-27"
+        exchange = schedule(day)
+        self.assertEqual(core.stamp(exchange["close"]).astimezone(ET).strftime("%H:%M"), "13:00")
+        prior = {"date": day, "open": "09:30", "close": "13:00"}
+        rows = [dict(row, t=day+row["t"][10:]) for row in seed(count=44)]
+        result = v2.prior_context("AAPL", rows, "2026-11-30", session=prior)
+        self.assertTrue(result["usable"], result)
+        self.assertEqual(result["rth_bars"], 42)
+        self.assertEqual(result["prior_close"], round(rows[41]["c"], 4))
+
     def test_valid_bull_is_prior_only_never_premarket_eligible(self):
         row = v2.prior_context("NVDA", seed(), NEXT, benchmark_return=-1)
         self.assertTrue(row["usable"])
@@ -98,8 +111,8 @@ class ReportIntegration(unittest.TestCase):
 
     def test_v1_remains_zero_while_v2_context_is_separate(self):
         self.assertEqual(len(self.report["selected"]), 0)
-        self.assertEqual(self.report["quality_counts"], {"FETCH_FAILED": 150})
-        self.assertEqual(self.report["quality_reason_counts"], {"no_on_time_capture": 150})
+        self.assertEqual(self.report["quality_counts"], {"FETCH_FAILED": 154})
+        self.assertEqual(self.report["quality_reason_counts"], {"no_on_time_capture": 154})
         context = self.report["prior_rth_context"]
         self.assertEqual(len(context["selected"]), 2)
         self.assertTrue(all(p["category"] == "PRIOR_RTH_ONLY" for p in context["selected"]))
@@ -108,7 +121,7 @@ class ReportIntegration(unittest.TestCase):
     def test_message_distinguishes_two_feeds_and_never_claims_entry(self):
         msg = runtime.message(self.report, CUTOFF + timedelta(seconds=5))
         self.assertIn("장전 검증 통과 후보 0개", msg)
-        self.assertIn("주요 미통과 사유: no_on_time_capture 150", msg)
+        self.assertIn("주요 미통과 사유: no_on_time_capture 154", msg)
         self.assertIn("V2 전일 정규장 관찰 후보 2종목", msg)
         self.assertIn("장전 미검증", msg)
         self.assertIn("실제 진입 신호 아님", msg)

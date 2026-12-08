@@ -1,30 +1,33 @@
 """Independent swing discovery WATCH from native Alpaca IEX Day + RTH Hour bars.
 
 This is research-only and cannot create Swing PLAN/ENTRY, orders or DAY alerts.
-It shares the existing 100-symbol Swing bank universe, but no chart bank alert
+It uses the shared equity universe, but no chart bank alert
 is required to collect its own market data or publish a WATCH summary.
 """
 import hmac,html,json,math,os
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime,timedelta,timezone,time
+from datetime import date,datetime,timedelta,timezone,time
 from urllib.parse import parse_qs
 from fastapi import HTTPException,Request
 from fastapi.responses import HTMLResponse
 from .calendar import schedule
 from .core import ET
+from .catalyst_watch import evidence_for
 from .free_iex import DENVER,auth,utc,DataError
 from .preopen.runtime import fetch
 from .store import drain
-from .swing_compare import BANKS
+from .early_underlyings import SYMBOLS
 
 PREFIX="swing-scan-shadow-v1:"
-UNIVERSE=sorted({s for bank in BANKS.values() for s in bank})
+UNIVERSE=list(SYMBOLS)
 HORIZONS=("2-3","5-10")
+PRECLOSE_HORIZONS=("Overnight","2-5","5-10")
 MAX_PER_SIDE=5
 MIN_BARS=60
 MIN_NOTIONAL=600000
 LIMITS={"2-3":65,"5-10":70}
+PRECLOSE_SCORE=80
 
 # Expose only fixed, non-sensitive provider failure categories, never secrets
 # or full API responses in health messages / telemetry.
@@ -98,15 +101,16 @@ def atr14(bars):
         prev=b["c"]
     return sum(trs[-14:])/14
 
-def study(symbol,d,h,spy,day,closed,horizon,side):
+def study(symbol,d,h,spy,day,closed,horizon,side,*,daily_day=None,min_session_hours=4,score_floor=None):
     sign=1 if side=="BULLISH" else -1
     row=dict(ticker=symbol,horizon=horizon,direction=side,eligible=False,
              reason="unavailable",score=None,catalyst="UNKNOWN",options_liquidity="NOT_VERIFIED")
-    if len(d)<MIN_BARS or d[-1]["_day"]!=day:
+    daily_day = daily_day or day
+    if len(d)<MIN_BARS or d[-1]["_day"]!=daily_day:
         return row|dict(reason="daily_missing_or_stale",daily_bars=len(d))
-    if len(spy)<MIN_BARS or spy[-1]["_day"]!=day:return row|dict(reason="spy_missing")
+    if len(spy)<MIN_BARS or spy[-1]["_day"]!=daily_day:return row|dict(reason="spy_missing")
     same_day=[x for x in h if x["_day"]==day]
-    if len(same_day)<4 or len(h)<9 or dt(h[-1]["t"])<closed-timedelta(hours=2):
+    if len(same_day)<min_session_hours or len(h)<9 or dt(h[-1]["t"])<closed-timedelta(hours=2):
         return row|dict(reason="hourly_missing_or_stale",hourly_count=len(same_day))
     cs=[x["c"] for x in d];spycs=[x["c"] for x in spy];hs=[x["c"] for x in h]
     atr=atr14(d)
@@ -118,8 +122,9 @@ def study(symbol,d,h,spy,day,closed,horizon,side):
         return row|dict(reason="iex_notional_low",iex_avg_notional=round(notional))
     e10=ema(cs,10);e20=ema(cs,20);e50=ema(cs,50)
     slope=sign*(e20[-1]-e20[-6])>0
+    near_term=horizon in ("Overnight","2-3","2-5")
     trend=(sign*(price-e20[-1])>0 and slope and
-           (sign*(e10[-1]-e20[-1])>0 if horizon=="2-3" else sign*(e20[-1]-e50[-1])>0))
+           (sign*(e10[-1]-e20[-1])>0 if near_term else sign*(e20[-1]-e50[-1])>0))
     if not trend:return row|dict(reason="daily_trend_conflict")
     moves=[b-a for a,b in zip(cs[-10:-1],cs[-9:])]
     path=sum(abs(x) for x in moves)
@@ -138,7 +143,13 @@ def study(symbol,d,h,spy,day,closed,horizon,side):
         return row|dict(reason="late_chase",extension_atr=round(extension,2))
     he6=ema(hs,6);he12=ema(hs,12)
     hourly_ok=sign*(hs[-1]-he6[-1])>0 and sign*(he6[-1]-he12[-1])>0
-    if horizon=="2-3" and not hourly_ok:return row|dict(reason="hourly_trigger_missing")
+    if near_term and not hourly_ok:return row|dict(reason="hourly_trigger_missing")
+    if horizon=="Overnight":
+        session_move=sign*(same_day[-1]["c"]-same_day[0]["o"])/atr
+        if session_move<=0:
+            return row|dict(reason="overnight_session_conflict")
+        if session_move>1.6:
+            return row|dict(reason="late_chase")
     fived=100*(cs[-1]/cs[-6]-1)
     spy_fived=100*(spycs[-1]/spycs[-6]-1)
     relative=sign*(fived-spy_fived)
@@ -148,7 +159,7 @@ def study(symbol,d,h,spy,day,closed,horizon,side):
                 (15 if relative>.5 else 10 if relative>0 else 3 if relative>-.5 else 0)+
                 (15 if weekly else 0)+(10 if notional>=2000000 else 5)+
                 (15 if extension<.7 else 10 if extension<1.2 else 5),1)
-    eligible=score>=LIMITS[horizon]
+    eligible=score>=(score_floor if score_floor is not None else LIMITS[horizon])
     return row|dict(reason="qualified" if eligible else "score_below_minimum",
          eligible=eligible,score=score,price=round(price,3),rsi=round(rv,1),
          atr14=round(atr,3),extension_atr=round(extension,2),
@@ -157,27 +168,33 @@ def study(symbol,d,h,spy,day,closed,horizon,side):
          hourly_aligned=hourly_ok,iex_avg_notional=round(notional),
          efficiency=round(efficiency,3))
 
-def rank(data,day,closed):
+def rank(data,day,closed,*,daily_day=None,min_session_hours=4,preclose=False):
     rawday=data.get("day",{});rawhour=data.get("hour",{})
     names=sorted(set(UNIVERSE+["SPY"]))
-    daily={s:clean(rawday.get(s,[]),day,"day",closed) for s in names}
+    daily={s:clean(rawday.get(s,[]),daily_day or day,"day",closed) for s in names}
     hourly={s:clean(rawhour.get(s,[]),day,"hour",closed) for s in names}
-    result=[study(s,daily[s],hourly[s],daily["SPY"],day,closed,h,side)
-            for s in names if s!="SPY" for h in HORIZONS for side in ("BULLISH","BEARISH")]
+    if daily_day:
+        hourly={s:[bar for bar in rows if bar["_day"]!=day or
+                   dt(bar["t"])+timedelta(hours=1)<=closed] for s,rows in hourly.items()}
+    horizons=PRECLOSE_HORIZONS if preclose else HORIZONS
+    score_floor=PRECLOSE_SCORE if preclose else None
+    result=[study(s,daily[s],hourly[s],daily["SPY"],day,closed,h,side,
+                  daily_day=daily_day,min_session_hours=min_session_hours,score_floor=score_floor)
+            for s in names if s!="SPY" for h in horizons for side in ("BULLISH","BEARISH")]
     picks=[]
-    for h in HORIZONS:
+    for h in horizons:
         for side in ("BULLISH","BEARISH"):
             pool=[r for r in result if r["horizon"]==h and r["direction"]==side and r["eligible"]]
             picks+=sorted(pool,key=lambda r:(-r["score"],-r["relative_spy_5d_pct"],r["ticker"]))[:MAX_PER_SIDE]
     return dict(picks=picks,rows=result,reason_counts=dict(Counter(x["reason"] for x in result)),
                 coverage={s:dict(daily=len(daily[s]),hourly=len(hourly[s])) for s in names})
 
-def history(closed):
+def history(closed, *, preclose=False):
     symbols=sorted(set(UNIVERSE+["SPY"]))
     batches=[symbols[i:i+35] for i in range(0,len(symbols),35)]
-    jobs=[("day",batch,"1Day",closed-timedelta(days=280),closed+timedelta(minutes=10))
+    jobs=[("day",batch,"1Day",closed-timedelta(days=280),closed if preclose else closed+timedelta(minutes=10))
           for batch in batches]
-    jobs += [("hour",batch,"1Hour",closed-timedelta(days=15),closed+timedelta(minutes=5))
+    jobs += [("hour",batch,"1Hour",closed-timedelta(days=15),closed if preclose else closed+timedelta(minutes=5))
              for batch in batches]
     result={"day":{},"hour":{}}
     failures=[]
@@ -242,17 +259,75 @@ def analyze(now):
                           "IEX not SIP; options liquidity/earnings not checked",
                           "No forced Top10 count, no simulated trades"])
 
+
+def preclose_worker(store, send, now):
+    session = schedule(now.astimezone(ET).date().isoformat())
+    if not session.get("is_open"):
+        return {"status":"market_closed"}
+    close = dt(session["close"])
+    cutoff = close-timedelta(minutes=5)
+    if not cutoff<=now<close:
+        return {"status":"outside_preclose_window"}
+    day = session["date"]
+    prior_day, _ = completed_session(cutoff)
+    if prior_day is None:
+        return {"status":"no_complete_prior_session"}
+    key = PREFIX+day+":preclose"
+    outbox = key+":telegram"
+    with store.transaction() as tx:
+        existing = tx.get(key)
+    if existing is not None:
+        if send is not None:
+            drain(store,send,prefix=outbox,now=utc(),limit=1)
+        return {"status":"already_recorded","day":day}
+    hours = int((cutoff-dt(session["open"])).total_seconds()//3600)
+    try:
+        findings = rank(history(cutoff,preclose=True),day,cutoff,daily_day=prior_day,
+                        min_session_hours=max(1,min(4,hours)),preclose=True)
+    except ProviderBatchFailure as exc:
+        result = {"status":"provider_batch_failed","failed_batches":exc.count,"causes":exc.causes}
+        with store.transaction() as tx:
+            tx.put(PREFIX+day+":last_error",result)
+        return result
+    covered = sum(row["daily"]>=MIN_BARS and row["hourly"]>=9
+                  for row in findings["coverage"].values())
+    if covered<50:
+        return {"status":"coverage_insufficient","covered":covered}
+    report = dict(findings,day=day,daily_day=prior_day,asof=cutoff.isoformat(),
+                  horizons=PRECLOSE_HORIZONS,orders=0)
+    with store.transaction() as tx:
+        if tx.get(key) is not None:
+            return {"status":"already_recorded","day":day}
+        for pick in report["picks"]:
+            direction = "LONG" if pick["direction"]=="BULLISH" else "SHORT"
+            verified = evidence_for(tx, pick["ticker"], direction, cutoff)
+            pick.update(options_liquidity="NOT_VERIFIED",earnings="NOT_VERIFIED",
+                        catalyst="VERIFIED" if verified else "NOT_VERIFIED")
+        tx.put(key,report)
+        tx.put(PREFIX+day+":last_error",{"status":"recovered_or_ok"})
+        if send is not None:
+            tx.enqueue(outbox,{"text":telegram(report),"expires_at":close.isoformat()})
+    delivery = drain(store,send,prefix=outbox,now=utc(),limit=1) if send is not None else []
+    return {"status":"recorded","day":day,"selected":len(report["picks"]),
+            "delivery":[r["status"] for r in delivery],"orders":0}
+
+
 def telegram(report):
-    lines=[f'MARKET FORGE | SWING SCANNER SHADOW {report["day"]}',
+    preclose = "horizons" in report and "Overnight" in report["horizons"]
+    title = "PRE-CLOSE SWING WATCH" if preclose else "SWING SCANNER SHADOW"
+    lines=[f'MARKET FORGE | {title} {report["day"]}',
            "IEX 일봉+정규장 1시간봉 연구용 후보 · 매매 진입 신호 아님",
            "옵션 유동성/실적/Bigdata 촉매 확인 전 · 억지 후보 없음",""]
-    for h in HORIZONS:
+    if preclose:
+        lines[2] = f'완료 일봉 {report["daily_day"]} · 옵션/실적 미확인 · BD는 검증된 촉매'
+    for h in report.get("horizons", HORIZONS):
         for side,tag in (("BULLISH","🟢 Bullish"),("BEARISH","🔴 Bearish")):
             picks=[r for r in report["picks"] if r["horizon"]==h and r["direction"]==side]
-            lines.append(f'{h}거래일 {tag}: {len(picks)}/{MAX_PER_SIDE}')
+            lines.append(f'{h if h=="Overnight" else h+"거래일"} {tag}: {len(picks)}/{MAX_PER_SIDE}')
             if not picks:lines.append("기준 충족 후보 없음")
             for r in picks:
-                lines.append(f'{r["ticker"]} {r["score"]:.0f}점 · USD {r["price"]:.2f} · {r["chase"]} · RS {r["relative_spy_5d_pct"]:+.1f}%')
+                lines.append(f'{r["ticker"]} {r["score"]:.0f}점 · USD {r["price"]:.2f} · {r["chase"]} · RS {r["relative_spy_5d_pct"]:+.1f}%'
+                             + (" · BD 확인" if r.get("catalyst")=="VERIFIED" else " · BD 미확인" if preclose else ""))
             lines.append("")
     reasons=report["reason_counts"]
     lines.append("제외: CHOPPY "+str(reasons.get("choppy_daily",0))+
@@ -325,7 +400,7 @@ def worker(store,send,now):
 def install(app,storage,send):
     @app.get("/swing-scanner-shadow",response_class=HTMLResponse)
     def panel():
-        return '<meta charset="utf-8"><h2>SWING SCANNER SHADOW | 2~3 / 5~10 거래일</h2><p>IEX 일봉+정규장 1시간봉 · 100종목 연구용</p><form method="post" action="/swing-scanner-shadow/control"><input type="password" name="secret" required placeholder="기존 웹훅 키"><button name="action" value="status">저장된 후보</button><button name="action" value="preview">마지막 거래일 새로 분석 (Telegram 없음)</button></form><p>기존 MC·SCMP·X·SX·Swing 알림 변경 없음</p>'
+        return '<meta charset="utf-8"><h2>SWING SCANNER SHADOW | 2~3 / 5~10 거래일</h2><p>IEX 일봉+정규장 1시간봉 · Core Equity 연구용</p><form method="post" action="/swing-scanner-shadow/control"><input type="password" name="secret" required placeholder="기존 웹훅 키"><button name="action" value="status">저장된 후보</button><button name="action" value="preview">마지막 거래일 새로 분석 (Telegram 없음)</button></form><p>기존 MC·SCMP·X·SX·Swing 알림 변경 없음</p>'
     @app.post("/swing-scanner-shadow/control",response_class=HTMLResponse)
     async def control(request:Request):
         raw=await request.body()
@@ -338,7 +413,7 @@ def install(app,storage,send):
         elif action=="status":
             day,_=completed_session(utc())
             with storage().transaction() as tx:
-                result=tx.get(PREFIX+day+":report",dict(status="not_recorded",day=day)) if day else dict(status="no_complete_session")
+                result=(tx.get(PREFIX+day+":preclose") or tx.get(PREFIX+day+":report",dict(status="not_recorded",day=day))) if day else dict(status="no_complete_session")
         else:raise HTTPException(400,"Invalid action")
         return '<meta charset="utf-8"><h2>Swing Scanner 연구 결과</h2><pre>'+html.escape(json.dumps(result,ensure_ascii=False,indent=2))+'</pre><a href="/swing-scanner-shadow">Back</a>'
     @app.get("/scanner/swing-shadow/worker")
@@ -348,4 +423,26 @@ def install(app,storage,send):
             raise HTTPException(401,"Unauthorized")
         result=worker(storage(),send,utc())
         print("SWING_SCANNER_SHADOW "+json.dumps(result,sort_keys=True),flush=True)
+        return result
+
+    @app.get("/scanner/swing-preclose/worker")
+    def preclose_cron(request:Request, replay_day:date | None = None):
+        secret=os.getenv("CRON_SECRET","")
+        if not secret or not hmac.compare_digest(request.headers.get("authorization",""),"Bearer "+secret):
+            raise HTTPException(401,"Unauthorized")
+        preview=os.getenv("VERCEL_ENV")=="preview"
+        asof=utc()
+        if replay_day is not None:
+            if not preview:
+                raise HTTPException(404,"Not found")
+            if replay_day>=asof.astimezone(ET).date():
+                raise HTTPException(422,"Replay date must be a completed session")
+            session=schedule(replay_day.isoformat())
+            if not session["is_open"]:
+                return {"status":"market_closed"}
+            asof=dt(session["close"])-timedelta(minutes=5)
+        result=preclose_worker(storage(),None if preview else send,asof)
+        if replay_day is not None:
+            result.update(replay=True, cutoff=asof.isoformat())
+        print("SWING_PRECLOSE "+json.dumps(result,sort_keys=True),flush=True)
         return result

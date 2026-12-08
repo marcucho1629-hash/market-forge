@@ -25,6 +25,8 @@ def _send(token, chat, message):
 
 
 def deliver(message, *, signal_class=None):
+    if os.getenv("VERCEL_ENV") == "preview":
+        raise RuntimeError("Telegram delivery disabled in Preview")
     token = os.getenv("TELEGRAM_BOT_TOKEN")
     private_chat = os.getenv("TELEGRAM_CHAT_ID", "").strip()
     if not token or not private_chat:
@@ -35,8 +37,7 @@ def deliver(message, *, signal_class=None):
         signal_class = message.signal_class
         subscriber_only = message.subscriber_only
     subscriber = os.getenv("TELEGRAM_SUBSCRIBER_CHAT_ID", "").strip()
-    send_subscriber = (os.getenv("VERCEL_ENV") != "preview"
-                       and isinstance(signal_class, SignalClass)
+    send_subscriber = (isinstance(signal_class, SignalClass)
                        and subscriber and subscriber != private_chat)
     if send_subscriber and not re.fullmatch(r"-100[1-9][0-9]*", subscriber):
         log.warning("Telegram subscriber channel ID is invalid")

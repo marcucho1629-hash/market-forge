@@ -1,5 +1,6 @@
 import hashlib
 import hmac
+import json
 import logging
 import os
 from datetime import date, datetime, timezone
@@ -78,7 +79,12 @@ def now_utc(): return datetime.now(timezone.utc)
 
 @lru_cache
 def storage():
-    url=os.getenv('SCANNER_DATABASE_POSTGRES_URL') or os.getenv('SCANNER_DATABASE_URL')
+    if os.getenv('VERCEL_ENV')=='preview':
+        url=os.getenv('SCANNER_PREVIEW_DATABASE_URL')
+        if not url or url in (os.getenv('SCANNER_DATABASE_POSTGRES_URL'),os.getenv('SCANNER_DATABASE_URL')):
+            raise RuntimeError('Isolated SCANNER_PREVIEW_DATABASE_URL required')
+    else:
+        url=os.getenv('SCANNER_DATABASE_POSTGRES_URL') or os.getenv('SCANNER_DATABASE_URL')
     if not url: raise RuntimeError('SCANNER_DATABASE_URL required for persistent scanner logs')
     return Store(url)
 
@@ -96,6 +102,8 @@ def engine():
 
 
 def send_telegram(msg, *, signal_class=None, event_key=None):
+    if os.getenv('VERCEL_ENV')=='preview':
+        raise RuntimeError('Telegram delivery disabled in Preview')
     # Final notification-only gate. Applies to supported legacy / DAY / test
     # new-entry message formats without altering Pine, exits, or trade state.
     from scanner.top20_entry_gate import entry_from_text, telegram_decision
@@ -206,7 +214,9 @@ def status():
                                for r in (universe or {}).get('bullish',[])+(universe or {}).get('bearish',[]))
         provider=provider_name()
         configured=(bool(os.getenv('APCA_API_KEY_ID') and os.getenv('APCA_API_SECRET_KEY')
-                         and os.getenv('SCANNER_MASTER_UNIVERSE')) if provider=='alpaca'
+                         and (os.getenv('APCA_API_BASE_URL', 'https://paper-api.alpaca.markets').rstrip('/')
+                              == 'https://paper-api.alpaca.markets' or os.getenv('SCANNER_MASTER_UNIVERSE')))
+                    if provider=='alpaca'
                     else bool(os.getenv('SCANNER_DATA_URL') and os.getenv('SCANNER_DATA_TOKEN')))
         return {'mode':os.getenv('SCANNER_MODE','silent'),'storage':'ready','universe':universe,
                 'provider':provider,'provider_configured':configured,
@@ -270,6 +280,73 @@ def diagnose_spy(day:date):
         raise HTTPException(503,str(exc)) from None
     except ValueError as exc:
         raise HTTPException(422,str(exc)) from None
+
+
+@app.get('/scanner/diagnostics/preview-alpaca',dependencies=[Depends(authorized)])
+def diagnose_preview_alpaca():
+    if os.getenv('VERCEL_ENV') != 'preview':
+        raise HTTPException(404,'Not found')
+    from scanner.alpaca import DATA_URL
+
+    key = os.getenv('APCA_API_KEY_ID','')
+    secret = os.getenv('APCA_API_SECRET_KEY','')
+    credentials = {
+        name: {'present':bool(value), 'outer_whitespace':value!=value.strip(),
+               'line_break':any(c in value for c in ('\r','\n')),
+               'any_whitespace':any(c.isspace() for c in value)}
+        for name,value in (('key_id',key),('secret_key',secret))
+    }
+    if not all(item['present'] and not item['any_whitespace'] for item in credentials.values()):
+        return {'credentials':credentials,'requests':{},'status':'credential_format_invalid'}
+    headers = {'APCA-API-KEY-ID':key,'APCA-API-SECRET-KEY':secret}
+    day = '2026-11-30'
+    probes = {
+        'paper_calendar':('https://paper-api.alpaca.markets/v2/calendar',{'start':day,'end':day}),
+        'live_calendar':('https://api.alpaca.markets/v2/calendar',{'start':day,'end':day}),
+    }
+    sector_etfs = set('XLB XLC XLE XLF XLI XLK XLP XLRE XLU XLV XLY'.split())
+    benchmarks = {'SPY','QQQ'} | sector_etfs
+    from scanner.early_underlyings import SYMBOLS
+    try:
+        sector_map = json.loads(os.getenv('SCANNER_SECTOR_MAP','{}'))
+        map_valid = (isinstance(sector_map,dict) and
+                     all(key in SYMBOLS and isinstance(value,str) and value in sector_etfs
+                         for key,value in sector_map.items()))
+    except (TypeError,ValueError):
+        map_valid = False
+    mapped = set(sector_map.values()) if map_valid else set()
+    for feed in ('sip','iex'):
+        probes[feed] = (DATA_URL+'/v2/stocks/bars',
+                        {'symbols':','.join(sorted(benchmarks)),'timeframe':'1Min','feed':feed,
+                         'start':day+'T14:37:00Z','end':day+'T14:40:00Z','limit':100})
+
+    def check(probe):
+        name,(url,params) = probe
+        try:
+            response = requests.get(url,params=params,headers=headers,
+                                    timeout=(4,8),allow_redirects=False)
+            result = {'http':response.status_code}
+            if response.status_code == 200:
+                data = response.json()
+                if name in ('sip','iex'):
+                    bars = data.get('bars',{})
+                    result['records'] = len(bars.get('SPY',[]))
+                    result['benchmark_records'] = {symbol:len(bars.get(symbol,[]))
+                                                   for symbol in sorted(benchmarks)}
+                else:
+                    result['records'] = len(data)
+        except (requests.RequestException,ValueError,TypeError,AttributeError):
+            result = {'status':'provider_transport_or_payload_error'}
+        return name,result
+
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = dict(pool.map(check,probes.items()))
+    return {'credentials':credentials,'requests':results,'status':'probed',
+            'universe':{'symbols':len(set(SYMBOLS)),'spy_qqq_eligible':{'SPY','QQQ'}<=set(SYMBOLS),
+                        'sector_etfs_excluded':not (sector_etfs & set(SYMBOLS))},
+            'sector_map':{'valid':map_valid,'covered':sorted(mapped),
+                          'missing':sorted(sector_etfs-mapped)}}
 
 
 @app.get('/scanner/scan',dependencies=[Depends(authorized)])
@@ -705,3 +782,9 @@ install_v21_direction(app,storage,send_telegram)
 # V2.2: sent-only, research-only 3x1-minute weakening shadow. No Telegram.
 from scanner.v22_weakness_shadow import install as install_v22_weakness_shadow
 install_v22_weakness_shadow(app,storage)
+
+from scanner.technical_shadow import install as install_technical_shadow
+install_technical_shadow(app, storage)
+
+from scanner.catalyst_watch import install as install_catalyst_watch
+install_catalyst_watch(app, storage, send_telegram)

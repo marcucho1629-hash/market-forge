@@ -1,5 +1,6 @@
 """Swing Scanner Shadow strict, independent candidate diagnostics."""
-import math,tempfile,unittest
+import json,math,tempfile,unittest
+from pathlib import Path
 from datetime import datetime,timedelta,timezone
 from unittest.mock import patch
 from scanner.store import Store
@@ -8,6 +9,73 @@ from scanner import swing_scanner_shadow as s
 DAY="2026-11-11"
 CLOSE=datetime(2026,11,11,21,0,tzinfo=timezone.utc)
 NOW=CLOSE+timedelta(minutes=25)
+
+
+class Preclose(unittest.TestCase):
+    def test_cron_covers_exchange_preclose_including_daylight_saving_early_close(self):
+        config = json.loads((Path(__file__).resolve().parents[1]/"vercel.json").read_text())
+        schedules = [entry["schedule"] for entry in config["crons"]
+                     if entry["path"] == "/scanner/swing-preclose/worker"]
+        self.assertEqual(len(schedules), 1)
+        minute_range, hours, month_day, month, weekdays = schedules[0].split()
+        first, last = map(int, minute_range.split("-"))
+        self.assertEqual((month_day, month, weekdays), ("*", "*", "1-5"))
+        for day, utc_hour in (("2025-07-03", 16), ("2026-11-27", 17),
+                              ("2026-07-07", 19), ("2026-12-01", 20)):
+            with self.subTest(day=day):
+                cutoff = s.dt(s.schedule(day)["close"]) - timedelta(minutes=5)
+                self.assertEqual((cutoff.hour, cutoff.minute), (utc_hour, 55))
+                self.assertIn(cutoff.hour, map(int, hours.split(",")))
+                self.assertLessEqual(first, cutoff.minute)
+                self.assertGreaterEqual(last, cutoff.minute)
+
+    def test_preclose_horizons_are_ranked_independently_and_never_force_filled(self):
+        names=[f"T{i}" for i in range(7)]
+        def assess(symbol, daily, hourly, spy, day, closed, horizon, side, **kwargs):
+            self.assertEqual(kwargs["score_floor"],80)
+            eligible=(side=="BEARISH" and
+                      (horizon=="5-10" or (horizon=="Overnight" and symbol=="T0")))
+            return dict(ticker=symbol,horizon=horizon,direction=side,eligible=eligible,
+                        score=80,relative_spy_5d_pct=1,reason="qualified" if eligible else "fixture_block")
+        with patch.object(s,"UNIVERSE",names), patch.object(s,"study",side_effect=assess):
+            report=s.rank({},DAY,CLOSE-timedelta(minutes=5),daily_day="2026-11-10",preclose=True)
+        self.assertEqual([(r["horizon"],r["ticker"]) for r in report["picks"]],
+                         [("Overnight","T0")]+[("5-10",name) for name in names[:5]])
+        self.assertEqual(len(report["rows"]),7*3*2)
+
+    def test_rank_excludes_current_daily_bar_and_incomplete_hour(self):
+        cutoff = CLOSE-timedelta(minutes=5)
+        unfinished = dict(hourly()[-1],t=(cutoff-timedelta(minutes=25)).isoformat())
+        data = {"day":{"SPY":daily(),"NVDA":daily()},
+                "hour":{"NVDA":hourly()+[unfinished]}}
+        with patch.object(s,"UNIVERSE",["NVDA"]), patch.object(s,"study",wraps=s.study) as study:
+            s.rank(data,DAY,cutoff,daily_day="2026-11-10")
+        _, completed_daily, completed_hourly, *_ = study.call_args.args
+        self.assertEqual(completed_daily[-1]["_day"],"2026-11-10")
+        self.assertEqual(len(completed_hourly),12)
+
+    def test_calendar_dispatch_and_isolated_outbox(self):
+        for day, close_hour in (("2026-11-30", 21), ("2026-11-27", 18),
+                                ("2026-07-07", 20)):
+            close = datetime.fromisoformat(day).replace(hour=close_hour,tzinfo=timezone.utc)
+            cutoff = close-timedelta(minutes=5)
+            finding = dict(picks=[dict(ticker="NVDA",horizon="2-5",direction="BULLISH",
+                score=85,price=100,chase="LOW",relative_spy_5d_pct=1)],
+                reason_counts={},coverage={str(i):dict(daily=60,hourly=9) for i in range(50)})
+            with self.subTest(day=day), tempfile.TemporaryDirectory() as tmp:
+                store = Store(tmp+"/preclose.sqlite")
+                sends = []
+                with patch.object(s,"history",return_value={}) as history, patch.object(
+                        s,"rank",return_value=finding) as rank, patch.object(s,"utc",return_value=cutoff):
+                    self.assertEqual(s.preclose_worker(store,sends.append,cutoff-timedelta(minutes=1))["status"],
+                                     "outside_preclose_window")
+                    self.assertEqual(s.preclose_worker(store,sends.append,cutoff)["delivery"],["sent"])
+                    self.assertEqual(s.preclose_worker(store,sends.append,cutoff)["status"],"already_recorded")
+                    history.assert_called_once_with(cutoff,preclose=True)
+                    self.assertLess(rank.call_args.kwargs["daily_day"],day)
+                self.assertEqual(len(sends),1)
+                with store.transaction() as tx:
+                    self.assertIsNone(tx.get(s.PREFIX+day+":report"))
 
 def daily(symbol="NVDA",side=1,count=90,day=DAY):
     # Main trend with actual countertrend bars to keep RSI out of exhaustion.

@@ -1,7 +1,10 @@
 """Independent scheduled watchlist; no orders, news, or production entry state."""
+import hmac
 import html
 import json
+import os
 import uuid
+from math import ceil
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
@@ -17,12 +20,12 @@ from .v2 import research_report
 PREFIX = 'preopen-watch-v1:'
 
 
-def fetch(symbols, timeframe, start, end):
+def fetch(symbols, timeframe, start, end, feed='iex'):
     result = {s: [] for s in symbols}
     token = None
     seen = set()
     for _ in range(12):
-        params = dict(symbols=','.join(symbols), timeframe=timeframe, start=start.isoformat(), end=end.isoformat(), feed='iex', adjustment='raw', sort='asc', limit=10000)
+        params = dict(symbols=','.join(symbols), timeframe=timeframe, start=start.isoformat(), end=end.isoformat(), feed=feed, adjustment='raw', sort='asc', limit=10000)
         if token: params['page_token'] = token
         data = api('/v2/stocks/bars', params)
         if not isinstance(data.get('bars'), dict): raise DataError('bars_invalid')
@@ -36,12 +39,12 @@ def fetch(symbols, timeframe, start, end):
     raise DataError('pagination_incomplete')
 
 
-def batches(symbols, start, end, frames):
+def batches(symbols, start, end, frames, feed='iex'):
     jobs = [(symbols[i:i+50], frame) for i in range(0,len(symbols),50) for frame in frames]
     def one(job):
         syms, frame = job
         try:
-            values = fetch(syms, frame, start, end)
+            values = fetch(syms, frame, start, end, feed)
             return syms, frame, values, None, utc().isoformat()
         except Exception as e:
             # No exception URLs, auth headers, or credentials enter the audit log.
@@ -66,11 +69,11 @@ def capture(store, now, session, prior, c):
     start = opened.astimezone(ET).replace(hour=8,minute=0,second=0,microsecond=0).astimezone(timezone.utc)
     cutoff = opened - timedelta(minutes=10)
     with store.transaction() as tx: seeds = tx.get(PREFIX+day+':seed')
-    if seeds is None:
+    if seeds is None or set(seeds["bars"]) != set(c["symbols"]):
         if not prior: raise DataError('prior_session_missing')
         po, pc = bounds(prior)
         ps = po.astimezone(ET).replace(hour=8,minute=0).astimezone(timezone.utc)
-        seeds = dict(bars={}, errors={})
+        seeds = dict(bars={}, errors={}, session=prior)
         for syms, _, data, error, at in batches(c['symbols'], ps, pc, ['5Min']):
             for s in syms:
                 seeds['bars'][s] = data.get(s,[])
@@ -79,7 +82,8 @@ def capture(store, now, session, prior, c):
     end = min(now-timedelta(seconds=2), cutoff)
     end = end.replace(second=0,microsecond=0)-timedelta(minutes=end.minute%5)
     snapshot = dict(start=start.isoformat(), end=end.isoformat(), cutoff=cutoff.isoformat(), symbols={}, config_hash=config_hash(c))
-    for syms, frame, data, error, received in batches(c['symbols'], start, end, ['1Min','5Min']):
+    for syms, frame, data, error, received in batches(
+            c['symbols'], start, end, ['1Min','5Min'], c.get('premarket_feed', 'iex')):
         for s in syms:
             item = snapshot['symbols'].setdefault(s, dict(errors={}, received={}, seed=seeds['bars'].get(s,[])))
             item[frame] = data.get(s,[]); item['received'][frame] = received
@@ -100,6 +104,14 @@ def build_report(store, day, cutoff, c):
     with store.transaction() as tx:
         captures = [tx.get(k) for k in tx.get(PREFIX+day+':captures',[])]
         prior_seed = tx.get(PREFIX+day+':seed', {})
+    evaluation_config = c
+    if prior_seed.get('session'):
+        prior_open, prior_close = bounds(prior_seed['session'])
+        seed_start = prior_open.astimezone(ET).replace(hour=8, minute=0)
+        available = int((prior_close-seed_start).total_seconds()//300)
+        regular = 96  # 08:00–16:00 ET
+        if 0 < available < regular:
+            evaluation_config = dict(c, min_seed_5m=ceil(c['min_seed_5m']*available/regular))
     rows = []
     for s in c['symbols']:
         choices = []
@@ -115,7 +127,7 @@ def build_report(store, day, cutoff, c):
         if item['errors']:
             rows.append(dict(ticker=s,quality='FETCH_FAILED',reasons=list(item['errors'].values()),technical_pass=False))
         else:
-            rows.append(evaluate(s,item['seed'],item['1Min'],item['5Min'],stamp(snap['start']),cutoff,received,c))
+            rows.append(evaluate(s,item['seed'],item['1Min'],item['5Min'],stamp(snap['start']),cutoff,received,evaluation_config))
     # Separate earlier RTH context is never marked as a V1 premarket technical pass.
     prior_context = research_report(prior_seed, day, c['symbols'])
     return dict(day=day, mode='RESEARCH_WATCH_ONLY', cutoff=cutoff.isoformat(), config_hash=config_hash(c),
@@ -123,13 +135,15 @@ def build_report(store, day, cutoff, c):
                 quality_reason_counts=dict(Counter(reason for r in rows for reason in r.get('reasons', []))),
                 rows=rows, selected=rank(rows,c),
                 prior_rth_context=prior_context,
-                news_calls=0, feed='iex', strict_minute_pass=sum(r.get('strict_minute_policy_pass',False) for r in rows))
+                news_calls=0, feed=c.get('premarket_feed', 'iex'),
+                strict_minute_pass=sum(r.get('strict_minute_policy_pass',False) for r in rows))
 
 
 def message(report, now):
     mt = stamp(report['cutoff']).astimezone(DENVER)
     lines = ['MARKET FORGE AI | PRE-OPEN SCANNER', f'{report["day"]} 07:20 MT / 09:20 ET',
-             'RESEARCH / WATCH ONLY · 실제 진입 신호 아님', 'IEX 단일 거래소 · Catalyst UNKNOWN',
+             'RESEARCH / WATCH ONLY · 실제 진입 신호 아님',
+             ('SIP · Catalyst UNKNOWN' if report.get('feed') == 'sip' else 'IEX 단일 거래소 · Catalyst UNKNOWN'),
              f'조회 {len(report["rows"])}종목 · 선정 {len(report["selected"])}종목',
              '데이터: '+', '.join(f'{k} {v}' for k,v in report['quality_counts'].items()),
              f'발송 {now.astimezone(DENVER):%H:%M:%S} MT'+(' · DELAYED' if now > stamp(report['cutoff'])+timedelta(minutes=1) else '')]
@@ -177,18 +191,28 @@ def finish(store, send, now, session, c):
         with store.transaction() as tx:
             if not tx.get(PREFIX+'control',{}).get('enabled'): return dict(status='disabled')
             tx.put(key,report)
-            tx.enqueue(PREFIX+day+':watchlist', dict(text=message(report,now),expires_at=(opened-timedelta(minutes=5)).isoformat()))
-    delivery=drain(store,send,prefix=PREFIX+day+':',now=utc())
+            if send is not None:
+                tx.enqueue(PREFIX+day+':watchlist', dict(text=message(report,now),expires_at=(opened-timedelta(minutes=5)).isoformat()))
+    delivery=drain(store,send,prefix=PREFIX+day+':',now=utc()) if send is not None else []
     with store.transaction() as tx: tx.put(PREFIX+day+':delivery',delivery or tx.get(PREFIX+day+':delivery',[]))
-    return dict(status='finalized',selected=len(report['selected']),quality_counts=report['quality_counts'],delivery=delivery)
+    return dict(status='finalized',cutoff=cutoff.isoformat(),selected=len(report['selected']),
+                quality_counts=report['quality_counts'],
+                quality_reason_counts=report.get('quality_reason_counts',{}),delivery=delivery)
 
 
 def worker(store,send,now):
+    if os.getenv('VERCEL_ENV')=='preview':
+        send=None
     c=config(); token=str(uuid.uuid4()); result={}
     # Schedule is restricted in both cron and server; no catch-up of old watchlists.
     local=now.astimezone(DENVER)
     if local.weekday()>4 or local.hour!=7 or not 10<=local.minute<=24:
         return dict(status='outside_preopen_window')
+    feed = os.getenv('PREOPEN_MARKET_DATA_FEED', 'iex')
+    if feed not in {'iex', 'sip'}:
+        return dict(status='invalid_premarket_feed')
+    if feed == 'sip':
+        c = dict(c, premarket_feed=feed)
     with store.transaction() as tx:
         if not tx.get(PREFIX+'control',{}).get('enabled'): return dict(status='disabled')
         lease=tx.get(PREFIX+'lease',{})
@@ -244,6 +268,8 @@ def install(app,storage,send):
         fields=parse_qs(body.decode());auth(fields.get('secret',[''])[0]);action=fields.get('action',['status'])[0];now=utc();store=storage()
         if action=='probe': result=probe(store,now)
         elif action=='connect':
+            if os.getenv('VERCEL_ENV')=='preview':
+                raise HTTPException(403,'Telegram delivery disabled in Preview')
             ident=PREFIX+'connect:'+now.astimezone(ET).date().isoformat()
             with store.transaction() as tx:
                 tx.enqueue(ident,dict(text='Market Forge 장전 스캐너 연결 테스트\n매 거래일 07:20 MT 연구용 WATCHLIST\n실제 진입/주문 아님 · 무료 IEX\nID: '+ident,expires_at=(now+timedelta(minutes=2)).isoformat()))
@@ -270,3 +296,48 @@ def install(app,storage,send):
     @app.post('/preopen-watch/worker')
     def tick(data:dict):
         auth(data.get('secret'));return worker(storage(),send,utc())
+
+    def require_cron(request):
+        secret=os.getenv('CRON_SECRET','')
+        if not secret or not hmac.compare_digest(
+                request.headers.get('authorization',''),'Bearer '+secret):
+            raise HTTPException(401,'Unauthorized')
+
+    @app.post('/preopen-watch/preview-enable')
+    def preview_enable(request:Request):
+        if os.getenv('VERCEL_ENV')!='preview':
+            raise HTTPException(404,'Not found')
+        require_cron(request)
+        if os.getenv('PREOPEN_MARKET_DATA_FEED')!='sip':
+            raise HTTPException(409,'Preview SIP feed is required')
+        now=utc()
+        store=storage()
+        try:
+            _,prior=session_info(store,now)
+            if not prior:
+                raise DataError('prior_session_missing')
+            opened,_=bounds(prior)
+            end=opened+timedelta(minutes=5)
+            rows=validate(fetch(['SPY'],'1Min',opened,end,'sip')['SPY'],1,opened,end)
+            if [stamp(row['t']) for row in rows]!=[opened+timedelta(minutes=i) for i in range(5)]:
+                raise DataError('incomplete_sip_probe')
+        except (DataError,KeyError,TypeError,ValueError):
+            raise HTTPException(503,'Completed SIP probe unavailable') from None
+        with store.transaction() as tx:
+            tx.put(PREFIX+'control',dict(enabled=True,updated_at=now.isoformat(),
+                                         mode='RESEARCH_WATCH_ONLY',expires_at=None))
+        return dict(status='enabled',feed='sip',records=len(rows),telegram_enabled=False)
+
+    @app.get('/preopen-watch/worker')
+    def cron(request:Request):
+        require_cron(request)
+        now=utc()
+        result=worker(storage(),send,now)
+        safe={key:result[key] for key in ('status','end','cutoff','symbols','failed','selected',
+                                         'quality_counts','quality_reason_counts') if key in result}
+        safe.update(observed_at=now.isoformat(),
+                    requested_feed=os.getenv('PREOPEN_MARKET_DATA_FEED','iex') if
+                    os.getenv('PREOPEN_MARKET_DATA_FEED','iex') in ('iex','sip') else 'invalid',
+                    delivery_states=[item['status'] for item in result.get('delivery',[])])
+        print('PREOPEN_WATCH_CRON '+json.dumps(safe,sort_keys=True),flush=True)
+        return result

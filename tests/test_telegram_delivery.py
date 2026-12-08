@@ -61,10 +61,11 @@ class TelegramDeliveryTest(unittest.TestCase):
             deliver("signal", signal_class=SignalClass.TRADINGVIEW)
         self.assertEqual(self.chats(), ["-1001111111111", "-1005818462781"])
 
-    def test_preview_preserves_private_delivery_and_blocks_subscriber(self):
+    def test_preview_blocks_both_destinations(self):
         with patch.dict("os.environ", VERCEL_ENV="preview"):
-            self.assertEqual(deliver("signal", signal_class=SignalClass.TRADINGVIEW), 200)
-        self.assertEqual(self.chats(), ["-1001111111111"])
+            with self.assertRaisesRegex(RuntimeError,"disabled in Preview"):
+                deliver("signal", signal_class=SignalClass.TRADINGVIEW)
+        self.post.assert_not_called()
 
     def test_authenticated_tradingview_signal_opts_in(self):
         import index

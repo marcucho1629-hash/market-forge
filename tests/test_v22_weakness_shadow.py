@@ -47,14 +47,14 @@ class Pure(unittest.TestCase):
         from scanner.early_underlyings import SYMBOLS, tracked_symbols
         from scanner import intraday_v3
         from scanner import early_schedule_shadow
-        self.assertEqual(len(SYMBOLS),30)
-        self.assertEqual(len(set(SYMBOLS)),30)
-        base=["SPY","QQQ","NVDA","ABC"]
-        union=tracked_symbols(base)
-        self.assertEqual(union[:4],base)
-        self.assertTrue(set(SYMBOLS).issubset(set(union)))
-        self.assertIn("NOK",union)
-        self.assertIn("SPCX",union)
+        self.assertEqual(len(SYMBOLS),154)
+        self.assertEqual(len(set(SYMBOLS)),154)
+        universe=tracked_symbols([*SYMBOLS, "SPY"])
+        self.assertEqual(universe,list(SYMBOLS))
+        self.assertNotIn("NOK",universe)
+        self.assertNotIn("ANT",universe)
+        self.assertIn("SPCX",universe)
+        self.assertIn("RCL",universe)
         self.assertIs(intraday_v3.tracked_symbols,tracked_symbols)
         self.assertIs(early_schedule_shadow.tracked_symbols,tracked_symbols)
         self.assertEqual(pre.SYMBOLS,SYMBOLS)
@@ -152,7 +152,7 @@ class Integration(unittest.TestCase):
             record=tx.get("early-options-0530:"+DAY+":rth_handoff")
         self.assertEqual(record["premarket_symbols"],["NVDA"])
         self.assertEqual(record["tracked_universe"],list(pre.SYMBOLS))
-        self.assertEqual(len(record["tracked_universe"]),30)
+        self.assertEqual(len(record["tracked_universe"]),154)
         self.assertEqual(record["next_early_watch"].split()[0],"07:33")
         self.assertEqual(record["orders"],0)
 

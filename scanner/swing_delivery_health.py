@@ -25,10 +25,11 @@ def assess(store,now):
     day=now.astimezone(ET).date().isoformat()
     with store.transaction() as tx:
         existing={i:tx.get(SWING_BANK_PREFIX+"bank:"+str(i)) for i in BANKS}
-        scanner=tx.get(SWING_SCAN_PREFIX+day+":report")
+        preclose=tx.get(SWING_SCAN_PREFIX+day+":preclose")
+        scanner=preclose or tx.get(SWING_SCAN_PREFIX+day+":report")
         scanner_error=tx.get(SWING_SCAN_PREFIX+day+":last_error",{})
         record=tx.execute("SELECT status FROM mf_outbox WHERE id=?",
-                          (SWING_SCAN_PREFIX+day+":telegram",)).fetchone()
+                          (SWING_SCAN_PREFIX+day+(":preclose:telegram" if preclose else ":telegram"),)).fetchone()
         rejected={i:tx.get("swing-diagnostic:reject:"+day+":"+str(i)) for i in BANKS}
     received={}
     for i,bank in existing.items():
