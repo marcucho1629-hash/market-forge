@@ -36,7 +36,8 @@ class Preclose(unittest.TestCase):
             eligible=(side=="BEARISH" and
                       (horizon=="5-10" or (horizon=="Overnight" and symbol=="T0")))
             return dict(ticker=symbol,horizon=horizon,direction=side,eligible=eligible,
-                        score=80,relative_spy_5d_pct=1,reason="qualified" if eligible else "fixture_block")
+                        score=80,relative_spy_5d_pct=1,chase="LOW",hourly_aligned=True,
+                        reason="qualified" if eligible else "fixture_block")
         with patch.object(s,"UNIVERSE",names), patch.object(s,"study",side_effect=assess):
             report=s.rank({},DAY,CLOSE-timedelta(minutes=5),daily_day="2026-11-10",preclose=True)
         self.assertEqual([(r["horizon"],r["ticker"]) for r in report["picks"]],

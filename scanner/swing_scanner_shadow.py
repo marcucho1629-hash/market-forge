@@ -18,6 +18,7 @@ from .free_iex import DENVER,auth,utc,DataError
 from .preopen.runtime import fetch
 from .store import drain
 from .early_underlyings import SYMBOLS
+from .swing_intelligence import annotate, reviewed_catalyst
 
 PREFIX="swing-scan-shadow-v1:"
 UNIVERSE=list(SYMBOLS)
@@ -155,16 +156,20 @@ def study(symbol,d,h,spy,day,closed,horizon,side,*,daily_day=None,min_session_ho
     relative=sign*(fived-spy_fived)
     weekly=sign*fived>0
     if horizon=="5-10" and not weekly:return row|dict(reason="weekly_momentum_conflict")
-    score=round(25+(20 if hourly_ok else 0)+
-                (15 if relative>.5 else 10 if relative>0 else 3 if relative>-.5 else 0)+
-                (15 if weekly else 0)+(10 if notional>=2000000 else 5)+
-                (15 if extension<.7 else 10 if extension<1.2 else 5),1)
+    components = dict(trend=25, hourly_alignment=20 if hourly_ok else 0,
+                      relative_strength=15 if relative>.5 else 10 if relative>0 else 3 if relative>-.5 else 0,
+                      weekly_momentum=15 if weekly else 0,
+                      liquidity=10 if notional>=2000000 else 5,
+                      entry_location=15 if extension<.7 else 10 if extension<1.2 else 5)
+    score=round(sum(components.values()),1)
     eligible=score>=(score_floor if score_floor is not None else LIMITS[horizon])
     return row|dict(reason="qualified" if eligible else "score_below_minimum",
          eligible=eligible,score=score,price=round(price,3),rsi=round(rv,1),
          atr14=round(atr,3),extension_atr=round(extension,2),
          chase="LOW" if extension<.7 else "MED",
          relative_spy_5d_pct=round(relative,2),five_day_move_pct=round(fived,2),
+         raw_relative_spy_5d_pct=round(fived-spy_fived,2),spy_five_day_move_pct=round(spy_fived,2),
+         score_components=components,
          hourly_aligned=hourly_ok,iex_avg_notional=round(notional),
          efficiency=round(efficiency,3))
 
@@ -181,6 +186,9 @@ def rank(data,day,closed,*,daily_day=None,min_session_hours=4,preclose=False):
     result=[study(s,daily[s],hourly[s],daily["SPY"],day,closed,h,side,
                   daily_day=daily_day,min_session_hours=min_session_hours,score_floor=score_floor)
             for s in names if s!="SPY" for h in horizons for side in ("BULLISH","BEARISH")]
+    if preclose:
+        for row in result:
+            row["intelligence"] = annotate(row, daily[row["ticker"]], hourly[row["ticker"]])
     picks=[]
     for h in horizons:
         for side in ("BULLISH","BEARISH"):
@@ -301,8 +309,19 @@ def preclose_worker(store, send, now):
         for pick in report["picks"]:
             direction = "LONG" if pick["direction"]=="BULLISH" else "SHORT"
             verified = evidence_for(tx, pick["ticker"], direction, cutoff)
+            evidence = reviewed_catalyst(tx, verified)
             pick.update(options_liquidity="NOT_VERIFIED",earnings="NOT_VERIFIED",
-                        catalyst="VERIFIED" if verified else "NOT_VERIFIED")
+                        catalyst="VERIFIED" if evidence else "NOT_VERIFIED",
+                        catalyst_evidence=evidence)
+        report["intelligence_summary"] = {
+            horizon: {
+                "scores_at_100": sum(row["score"]==100 for row in report.get("rows",[])
+                                     if row["horizon"]==horizon),
+                "classification": dict(Counter(row["intelligence"]["classification"]
+                                               for row in report.get("rows",[])
+                                               if row["horizon"]==horizon)),
+            } for horizon in PRECLOSE_HORIZONS
+        }
         tx.put(key,report)
         tx.put(PREFIX+day+":last_error",{"status":"recovered_or_ok"})
         if send is not None:

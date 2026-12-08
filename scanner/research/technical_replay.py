@@ -25,6 +25,7 @@ def replay(day, minutes, fives):
     phases = Counter()
     high_score_blocks = {ticker: Counter() for ticker in symbols}
     latest_shadow = {}
+    first_veto = {}
     legacy_context = {}
     missing = [ticker for ticker in symbols if not minutes.get(ticker) or not fives.get(ticker)]
     scan_count = 0
@@ -72,6 +73,10 @@ def replay(day, minutes, fives):
                                              for key in ("cutoff", "direction", "score", "chase", "reason")}
             if not row["eligible"] and (row["score"] or 0) >= 70:
                 high_score_blocks[row["ticker"]][row["reason"]] += 1
+                if row["reason"] in ("choppy_chart", "chase_high", "chase_med") and row["direction"]:
+                    key = row["ticker"], row["direction"], row["reason"]
+                    first_veto.setdefault(key, dict(ticker=key[0], direction=key[1],
+                                                   reason=key[2], cutoff=row["cutoff"]))
             if row["eligible"]:
                 key = row["ticker"], row["direction"]
                 first_shadow.setdefault(key, row["cutoff"])
@@ -94,6 +99,7 @@ def replay(day, minutes, fives):
                 phases=dict(phases), reasons={ticker: dict(counts) for ticker, counts in audits.items()},
                 score_70_plus_blocked={ticker: dict(counts) for ticker, counts in high_score_blocks.items()},
                 momentum=compare(first_shadow, first_legacy), reversal=compare(first_flip, first_legacy_flip),
+                first_high_score_vetoes=list(first_veto.values()),
                 legacy_momentum_missed=[
                     dict(ticker=ticker, direction=side, legacy_model=first_legacy[ticker, side],
                          preceding_shadow=legacy_context[ticker, side])
