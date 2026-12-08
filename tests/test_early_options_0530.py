@@ -70,6 +70,29 @@ class EarlyOptions0530Test(unittest.TestCase):
             with self.assertRaisesRegex(scanner.DataError,"alpaca_http_429"):
                 scanner.market_session(now)
 
+    def test_first_sip_slot_retries_incomplete_data_at_same_cutoff(self):
+        from scanner.store import Store
+        from tempfile import TemporaryDirectory
+
+        day="2026-12-07"
+        opened=mt(day,5,30,0)
+        cutoff=mt(day,5,35,0)
+        data={"SPY":one_minute(opened,[700]*5),
+              "NVDA":one_minute(opened,[100,100.4,100.8,101.2,101.6])}
+        with TemporaryDirectory() as directory:
+            store=Store(directory+"/sip.db")
+            with patch.object(scanner,"market_session",return_value={"date":day}), \
+                    patch.object(scanner,"sip_bars",side_effect=[{}, {}, data, {}]) as fetch:
+                first=scanner.worker(store,None,mt(day,5,35))
+                self.assertEqual(first["status"],"no_complete_fresh_sip")
+                retry=scanner.worker(store,None,mt(day,5,36))
+                self.assertEqual(retry["status"],"scanned")
+                self.assertEqual(datetime.fromisoformat(retry["asof"]),cutoff)
+                self.assertEqual(retry["candidate_details"][0]["ticker"],"NVDA")
+                self.assertEqual(retry["delivery_states"],[])
+        self.assertEqual([c.args[1:] for c in fetch.call_args_list],
+                         [("1Min",opened,cutoff),("5Min",opened,cutoff)]*2)
+
     def test_initial_5min_preliminary_watch_not_option_trade(self):
         start=mt("2026-11-24",5,30,0)
         cutoff=start+timedelta(minutes=5)

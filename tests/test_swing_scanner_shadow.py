@@ -29,6 +29,20 @@ class Preclose(unittest.TestCase):
                 self.assertLessEqual(first, cutoff.minute)
                 self.assertGreaterEqual(last, cutoff.minute)
 
+    def test_preclose_horizons_are_ranked_independently_and_never_force_filled(self):
+        names=[f"T{i}" for i in range(7)]
+        def assess(symbol, daily, hourly, spy, day, closed, horizon, side, **kwargs):
+            self.assertEqual(kwargs["score_floor"],80)
+            eligible=(side=="BEARISH" and
+                      (horizon=="5-10" or (horizon=="Overnight" and symbol=="T0")))
+            return dict(ticker=symbol,horizon=horizon,direction=side,eligible=eligible,
+                        score=80,relative_spy_5d_pct=1,reason="qualified" if eligible else "fixture_block")
+        with patch.object(s,"UNIVERSE",names), patch.object(s,"study",side_effect=assess):
+            report=s.rank({},DAY,CLOSE-timedelta(minutes=5),daily_day="2026-11-10",preclose=True)
+        self.assertEqual([(r["horizon"],r["ticker"]) for r in report["picks"]],
+                         [("Overnight","T0")]+[("5-10",name) for name in names[:5]])
+        self.assertEqual(len(report["rows"]),7*3*2)
+
     def test_rank_excludes_current_daily_bar_and_incomplete_hour(self):
         cutoff = CLOSE-timedelta(minutes=5)
         unfinished = dict(hourly()[-1],t=(cutoff-timedelta(minutes=25)).isoformat())

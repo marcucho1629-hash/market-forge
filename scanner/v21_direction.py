@@ -289,6 +289,12 @@ def monitor_worker(store, send, now):
             tx.put(prefix + "monitor:notices", notices)
     delivery = drain(store, send, prefix=prefix + "monitor:msg:", now=now, limit=1) if outgoing else []
     return dict(status="monitored", tracked=len(state), warnings=len(outgoing),
+                observed_at=now.isoformat(),cutoff=cutoff.isoformat(),
+                snapshot_observed_at=observed.isoformat(),
+                cutoff_to_monitor_seconds=(now-cutoff).total_seconds(),
+                events=[{key:event[key] for key in ("ticker","kind")} for event in outgoing],
+                delivery_timing=[{key:item[key] for key in ("send_started_at","send_completed_at")
+                                  if key in item} for item in delivery],
                 weakness=sum(e["kind"] == "WEAKNESS" for e in outgoing),
                 confirmed_flip=sum(e["kind"] == "CONFIRMED_FLIP" for e in outgoing),
                 suppressed=rejected, budgets_remaining=budgets,

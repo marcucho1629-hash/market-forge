@@ -449,8 +449,13 @@ def extra_momentum(store, now, send=None):
         record["live_delivery"]=delivery
         record["telegram_sent"]=any(x.get("status")=="sent" for x in delivery)
         tx.put(key,record)
-    return dict(status="recorded",stage=stage,valid_symbols=len(complete),live_candidates=picks,
-                live_delivery=delivery,orders=0)
+    return dict(status="recorded",stage=stage,cutoff=cutoff.isoformat(),
+                observed_at=observed.isoformat(),feed="SIP" if pre else "IEX",
+                valid_symbols=len(complete),missing_complete_symbols=len(symbols)-len(complete),
+                states=dict(Counter(row["state"] for row in rows)),
+                rejection_reasons=dict(Counter(row.get("reason","unclassified") for row in rows
+                                               if row["state"]=="NOT_QUALIFIED")),
+                live_candidates=picks,live_delivery=delivery,orders=0)
 
 def install(app,storage,send=None):
     @app.get("/scanner/early-schedule-shadow/worker")
@@ -465,5 +470,6 @@ def install(app,storage,send=None):
         extra=extra_momentum(store,now,send=send)
         if extra is not None:result["extra_momentum"]=extra
         # Never log webhook secrets, full ticker-level rows, or raw API payloads.
-        print("EARLY_SCHEDULE_SHADOW "+json.dumps(result,sort_keys=True),flush=True)
+        print("EARLY_SCHEDULE_SHADOW "+json.dumps(
+            dict(result,executed_at=now.isoformat()),sort_keys=True),flush=True)
         return result

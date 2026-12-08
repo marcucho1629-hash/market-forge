@@ -220,7 +220,9 @@ def worker(store,send,now):
                         "expires_at":(now+timedelta(minutes=5)).isoformat()})
     sent=drain(store,send,prefix=PREFIX+day+":msg:",now=utc(),limit=3) if pending and send is not None else []
     return {"status":"scanned" if picks else "no_candidates","asof":cutoff.isoformat(),"candidates":len(picks),
-            "new":len(pending),"feed":"SIP","options":"UNVERIFIED",
+            "new":len(pending),"feed":"SIP","options":"UNVERIFIED","valid":valid,
+            "candidate_details":[{key:p.get(key) for key in ("ticker","side","state","score","chase")}
+                                 for p in picks],
             "delivery_states":[d.get("status") for d in sent],"orders":0}
 
 
@@ -232,6 +234,14 @@ def install(app,storage,send):
               request.headers.get("authorization",""),"Bearer "+secret):
             raise HTTPException(401,"Unauthorized")
         delivery = None if os.getenv("VERCEL_ENV") == "preview" else send
-        result = worker(storage(),delivery,utc())
-        print("EARLY_OPTIONS_0530 " + json.dumps(result,sort_keys=True),flush=True)
+        now = utc()
+        period = slot(now)
+        result = worker(storage(),delivery,now)
+        safe = {key:value for key,value in result.items() if key != "error"}
+        error = result.get("error")
+        if error in {f"alpaca_http_{code}" for code in (400,401,403,404,429,500,502,503,504)}:
+            safe["error"] = error
+        print("EARLY_OPTIONS_0530 " + json.dumps(
+            dict(safe, observed_at=now.isoformat(), slot=period[2].isoformat() if period else None,
+                 requested_feed="sip", universe=len(SYMBOLS)), sort_keys=True), flush=True)
         return result

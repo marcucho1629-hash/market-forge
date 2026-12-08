@@ -39,6 +39,36 @@ class ResearchStages(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.db=Store(temp.name+"/early.sqlite")
 
+    def test_0725_uses_completed_sip_window_and_retries_without_resending(self):
+        cutoff=OPEN-timedelta(minutes=5)
+        start=cutoff-timedelta(minutes=3)
+        now=cutoff+timedelta(seconds=10)
+        import scanner.early_options_0530 as sip
+        bars=[dict(candle(i,100,100),t=(start+timedelta(minutes=i)).isoformat())
+              for i in range(3)]
+        candidate=dict(ticker="NVDA",side="BULLISH",state="EARLY_MOMENTUM_PRELIM",
+                       price=101,session_pct=.5,spy_relative_pct=.5)
+        send=[]
+        with patch.object(e,"calendar",return_value=(SESSION,None)), \
+                patch.object(e,"utc",return_value=now), \
+                patch.object(sip,"sip_bars",side_effect=[{}, {"SPY":bars,"NVDA":bars}]) as fetch, \
+                patch.object(e,"MIN_PREMARKET_VALID",2), \
+                patch.object(e,"direction_candidates",return_value=[candidate]):
+            self.assertEqual(e.extra_momentum(self.db,now,send.append)["status"],
+                             "insufficient_complete_bars")
+            retry=now+timedelta(minutes=1)
+            result=e.extra_momentum(self.db,retry,send.append)
+            self.assertEqual(result["stage"],"MOMENTUM_0725")
+            self.assertEqual(result["feed"],"SIP")
+            self.assertEqual(datetime.fromisoformat(result["cutoff"]),cutoff)
+            self.assertEqual(result["live_delivery"][0]["status"],"sent")
+            self.assertEqual(e.extra_momentum(self.db,retry,send.append)["status"],
+                             "already_captured")
+        self.assertEqual(len(send),1)
+        self.assertEqual([call.args[1:] for call in fetch.call_args_list],
+                         [("1Min",start,cutoff)]*2)
+        self.assertEqual(len(fetch.call_args.args[0]),154)
+
     def test_exact_schedule_and_one_minute_provider_retry(self):
         for stage,(target,_,__) in e.TARGETS.items():
             now=OPEN+timedelta(minutes=target-30)

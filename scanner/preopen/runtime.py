@@ -194,7 +194,9 @@ def finish(store, send, now, session, c):
             tx.enqueue(PREFIX+day+':watchlist', dict(text=message(report,now),expires_at=(opened-timedelta(minutes=5)).isoformat()))
     delivery=drain(store,send,prefix=PREFIX+day+':',now=utc())
     with store.transaction() as tx: tx.put(PREFIX+day+':delivery',delivery or tx.get(PREFIX+day+':delivery',[]))
-    return dict(status='finalized',selected=len(report['selected']),quality_counts=report['quality_counts'],delivery=delivery)
+    return dict(status='finalized',cutoff=cutoff.isoformat(),selected=len(report['selected']),
+                quality_counts=report['quality_counts'],
+                quality_reason_counts=report.get('quality_reason_counts',{}),delivery=delivery)
 
 
 def worker(store,send,now):
@@ -296,8 +298,13 @@ def install(app,storage,send):
         if not secret or not hmac.compare_digest(
                 request.headers.get('authorization',''),'Bearer '+secret):
             raise HTTPException(401,'Unauthorized')
-        result=worker(storage(),send,utc())
-        print('PREOPEN_WATCH_CRON '+json.dumps(
-            {key:result[key] for key in ('status','error','symbols','failed','selected',
-                                        'quality_counts') if key in result}),flush=True)
+        now=utc()
+        result=worker(storage(),send,now)
+        safe={key:result[key] for key in ('status','end','cutoff','symbols','failed','selected',
+                                         'quality_counts','quality_reason_counts') if key in result}
+        safe.update(observed_at=now.isoformat(),
+                    requested_feed=os.getenv('PREOPEN_MARKET_DATA_FEED','iex') if
+                    os.getenv('PREOPEN_MARKET_DATA_FEED','iex') in ('iex','sip') else 'invalid',
+                    delivery_states=[item['status'] for item in result.get('delivery',[])])
+        print('PREOPEN_WATCH_CRON '+json.dumps(safe,sort_keys=True),flush=True)
         return result
