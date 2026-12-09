@@ -25,7 +25,10 @@ class RelayTests(unittest.TestCase):
     def test_pulse_and_close_one_event(self):
         self.enable();self.runrow();sent=[];self.send(sent.append)
         self.now+=timedelta(seconds=15);self.runrow(observed_at=self.now.isoformat())
-        self.now=datetime(2026,9,25,13,35,1,tzinfo=timezone.utc);self.runrow('closed',observed_at=self.now.isoformat());self.send(sent.append);self.assertEqual(len(sent),1)
+        self.now=datetime(2026,9,25,13,35,1,tzinfo=timezone.utc);self.runrow('closed',observed_at=self.now.isoformat());self.send(sent.append);self.assertEqual(len(sent),2)
+        self.assertFalse(sent[-1].subscriber_only)
+        self.assertEqual(sent[-1].signal_class, 'tradingview')
+        self.runrow('closed',observed_at=self.now.isoformat());self.send(sent.append);self.assertEqual(len(sent),2)
     def test_retracted_candidate_not_fake_exit(self):
         self.enable();self.runrow();sent=[];self.send(sent.append)
         self.now=datetime(2026,9,25,13,35,1,tzinfo=timezone.utc)

@@ -61,10 +61,11 @@ class TelegramDeliveryTest(unittest.TestCase):
             deliver("signal", signal_class=SignalClass.TRADINGVIEW)
         self.assertEqual(self.chats(), ["-1001111111111", "-1005818462781"])
 
-    def test_preview_preserves_private_delivery_and_blocks_subscriber(self):
+    def test_preview_blocks_both_destinations(self):
         with patch.dict("os.environ", VERCEL_ENV="preview"):
-            self.assertEqual(deliver("signal", signal_class=SignalClass.TRADINGVIEW), 200)
-        self.assertEqual(self.chats(), ["-1001111111111"])
+            with self.assertRaisesRegex(RuntimeError, "disabled in Preview"):
+                deliver("signal", signal_class=SignalClass.TRADINGVIEW)
+        self.post.assert_not_called()
 
     def test_authenticated_tradingview_signal_opts_in(self):
         import index
@@ -113,7 +114,7 @@ class TelegramDeliveryTest(unittest.TestCase):
                 })
         self.assertEqual(self.chats(), ["-1001111111111"] * 3)
 
-    def test_primary_webhook_replay_does_not_repeat_subscriber_delivery(self):
+    def test_primary_webhook_replay_does_not_repeat_either_destination(self):
         from pathlib import Path
         from tempfile import TemporaryDirectory
 
@@ -126,8 +127,8 @@ class TelegramDeliveryTest(unittest.TestCase):
                 patch.dict("os.environ", TRADINGVIEW_WEBHOOK_SECRET="fixture"), \
                 patch.object(index, "storage", return_value=Store(str(Path(directory) / "outbox.db"))):
             index.webhook(data)
-            index.webhook(data)
-        self.assertEqual(self.chats(), ["-1001111111111", "-1005818462781", "-1001111111111"])
+            self.assertEqual(index.webhook(data)["status"], "duplicate_suppressed")
+        self.assertEqual(self.chats(), ["-1001111111111", "-1005818462781"])
 
     def test_subscriber_only_outbox_does_not_repeat_private_delivery(self):
         from pathlib import Path
@@ -144,4 +145,54 @@ class TelegramDeliveryTest(unittest.TestCase):
                                          "subscriber_only": True})
             self.assertEqual(drain(store, index.send_telegram)[0]["status"], "sent")
             self.assertEqual(drain(store, index.send_telegram), [])
+        self.assertEqual(self.chats(), ["-1005818462781"])
+
+    def test_legacy_pending_watchlist_and_confirmation_are_not_replayed(self):
+        from tempfile import TemporaryDirectory
+        from scanner.store import Store, drain
+
+        with TemporaryDirectory() as directory:
+            store = Store(directory + "/audit.db")
+            with store.transaction() as tx:
+                tx.enqueue("preopen-watch-v1:2026-12-09:watchlist", {"text": "watch"})
+                tx.enqueue("mf131:fixture:subscriber", {"text": "old", "subscriber_only": True})
+            self.assertEqual([r["status"] for r in drain(store, deliver)], ["skipped", "skipped"])
+            self.assertEqual(drain(store, deliver), [])
+        self.post.assert_not_called()
+
+    def test_outbox_stores_each_delivery_outcome_and_never_retries(self):
+        from tempfile import TemporaryDirectory
+        from scanner.store import Store, drain
+
+        self.post.side_effect = [requests.Timeout("private"), self.post.return_value]
+        with TemporaryDirectory() as directory:
+            store = Store(directory + "/audit.db")
+            with store.transaction() as tx:
+                tx.enqueue("signal-now", {"text": "signal", "signal_class": SignalClass.CORE150})
+            self.assertEqual(drain(store, deliver)[0]["status"], "uncertain_or_failed")
+            self.assertEqual(drain(store, deliver), [])
+            with store.transaction() as tx:
+                receipts = tx.get("telegram:delivery:signal-now")
+        self.assertEqual(receipts["private"]["status"], "uncertain_or_failed")
+        self.assertEqual(receipts["subscriber"]["status"], "sent")
+        self.assertEqual(self.chats(), ["-1001111111111", "-1005818462781"])
+
+    def test_historical_webhook_is_not_sent_to_either_destination(self):
+        import index
+
+        with patch.dict("os.environ", TRADINGVIEW_WEBHOOK_SECRET="fixture"), \
+                patch.object(index, "storage"), patch.object(index, "log_tradingview"):
+            result = index.webhook({
+                "ticker": "ABC", "action": "X", "price": "123", "secret": "fixture",
+                "bar_end": "2000-01-01T20:59:00Z",
+            })
+        self.assertEqual(result["status"], "historical_suppressed")
+        self.post.assert_not_called()
+
+    def test_missing_private_binding_still_attempts_subscriber(self):
+        with patch.dict("os.environ", TELEGRAM_CHAT_ID=""):
+            with self.assertRaisesRegex(RuntimeError, "configuration missing") as exc:
+                deliver("signal", signal_class=SignalClass.CORE150)
+        self.assertEqual(exc.exception.destination_receipts["private"]["status"], "configuration_missing")
+        self.assertEqual(exc.exception.destination_receipts["subscriber"]["status"], "sent")
         self.assertEqual(self.chats(), ["-1005818462781"])

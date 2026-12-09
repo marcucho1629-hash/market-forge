@@ -86,7 +86,7 @@ def ingest(store, data, now):
                             tx.enqueue(identity + ':subscriber', {
                                 'text': f'⚡ {r["ticker"]} {action} · 5분봉 확정\n${r["price"]:.2f}',
                                 'expires_at': (stamp(r['observed_at']) + timedelta(seconds=30)).isoformat(),
-                                'signal_class': SignalClass.TRADINGVIEW, 'subscriber_only': True,
+                                'signal_class': SignalClass.TRADINGVIEW,
                             })
                     rowlog['events'].append({'id':identity,'action':action,'result':'already_observed'})
                     continue

@@ -69,13 +69,20 @@ class RuntimeTests(unittest.TestCase):
         self.session=dict(date='2026-11-04',open='09:30',close='16:00')
         with self.store.transaction() as tx:tx.put(r.PREFIX+'control',dict(enabled=True))
 
-    def test_finish_dedup_and_unrelated_outbox_untouched(self):
+    def test_finish_records_internal_report_once_without_outbox_delivery(self):
         with self.store.transaction() as tx:tx.enqueue('day-existing',dict(text='existing'))
-        with patch.object(r,'utc',return_value=CUTOFF):
-            r.finish(self.store,self.sent.append,CUTOFF,self.session,self.cfg)
-            r.finish(self.store,self.sent.append,CUTOFF,self.session,self.cfg)
-        self.assertEqual(len(self.sent),1);self.assertIn('WATCH ONLY',self.sent[0])
-        with self.store.transaction() as tx:self.assertEqual(tx.execute('SELECT status FROM mf_outbox WHERE id=?',('day-existing',)).fetchone()[0],'pending')
+        with patch.object(r, 'build_report', wraps=r.build_report) as build:
+            first = r.finish(self.store,self.sent.append,CUTOFF,self.session,self.cfg)
+            second = r.finish(self.store,self.sent.append,CUTOFF,self.session,self.cfg)
+        build.assert_called_once()
+        self.assertEqual(first, second)
+        self.assertEqual(first['status'], 'finalized')
+        self.assertEqual(first['delivery'], [])
+        self.assertEqual(self.sent, [])
+        with self.store.transaction() as tx:
+            self.assertIsNotNone(tx.get(r.PREFIX+self.session['date']+':report'))
+            self.assertEqual(tx.execute('SELECT id,status FROM mf_outbox').fetchall(),
+                             [('day-existing', 'pending')])
 
     def test_holiday_never_fetches_or_sends(self):
         with patch.object(r,'session_info',return_value=(None,None)),patch.object(r,'capture') as fetch:

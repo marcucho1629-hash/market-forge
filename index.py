@@ -96,6 +96,8 @@ def engine():
 
 
 def send_telegram(msg, *, signal_class=None, event_key=None):
+    if os.getenv("VERCEL_ENV") == "preview":
+        return deliver_telegram(msg, signal_class=signal_class)
     # Final notification-only gate. Applies to supported legacy / DAY / test
     # new-entry message formats without altering Pine, exits, or trade state.
     from scanner.top20_entry_gate import entry_from_text, telegram_decision
@@ -106,20 +108,34 @@ def send_telegram(msg, *, signal_class=None, event_key=None):
             log.info('TOP20_ENTRY_FILTERED ticker=%s action=%s reason=%s',
                      decision.get('ticker'),decision.get('code'),decision.get('reason'))
             return TOP20_ENTRY_FILTERED
-    if (signal_class is not None and event_key and os.getenv('VERCEL_ENV') != 'preview'
-            and os.getenv('TELEGRAM_SUBSCRIBER_CHAT_ID')):
-        # Claim before the network attempt. An ambiguous Telegram result must not replay.
-        try:
-            key = 'telegram:subscriber:webhook:' + hashlib.sha256(event_key.encode()).hexdigest()
-            with storage().transaction() as tx:
-                if tx.get(key):
-                    signal_class = None
-                else:
-                    tx.put(key, True)
-        except Exception:
-            log.warning('Telegram subscriber deduplication unavailable')
-            signal_class = None
-    return deliver_telegram(msg, signal_class=signal_class)
+    if signal_class is None:
+        return deliver_telegram(msg, signal_class=signal_class)
+    key = ('telegram:subscriber:webhook:' + hashlib.sha256(event_key.encode()).hexdigest()
+           if event_key else None)
+    if key:
+        with storage().transaction() as tx:
+            if tx.get(key):
+                return None
+            tx.put(key, True)  # Ambiguous attempts are never automatically retried.
+    else:
+        from uuid import uuid4
+        key = 'telegram:webhook:unkeyed:' + uuid4().hex
+
+    outcome = None
+    try:
+        outcome = deliver_telegram(msg, signal_class=signal_class)
+        return outcome
+    except Exception as exc:
+        outcome = exc
+        raise
+    finally:
+        receipts = getattr(outcome, 'destination_receipts', None)
+        if isinstance(receipts, dict) and receipts:
+            try:
+                with storage().transaction() as tx:
+                    tx.put('telegram:delivery:'+key, receipts)
+            except Exception:
+                log.warning('Telegram webhook delivery receipt unavailable')
 
 
 send_telegram.subscriber_only = send_telegram
@@ -180,7 +196,16 @@ def webhook(data:dict):
     try:
         if (secret and action in TRADINGVIEW_ACTIONS and not data.get('test')
                 and not data.get('shadow') and data.get('confirmed') is not False):
-            identity = data.get('event_id') or data.get('bar_end')
+            bar_end = data.get('bar_end') or data.get('observed_at')
+            if isinstance(bar_end, str):
+                try:
+                    parsed = datetime.fromisoformat(bar_end.replace('Z', '+00:00'))
+                except ValueError:
+                    parsed = None
+                if parsed and parsed.tzinfo and parsed.astimezone(ET).date() < now_utc().astimezone(ET).date():
+                    return {'status':'historical_suppressed','ticker':ticker,'action':action,
+                            'telegram_status':None,'comparison_log':log_status}
+            identity = data.get('event_id') or bar_end
             event_key = f'{ticker}:{action}:{identity}' if isinstance(identity, str) and identity else None
             status=send_telegram(msg, signal_class=SignalClass.TRADINGVIEW, event_key=event_key)
         else:
@@ -188,6 +213,9 @@ def webhook(data:dict):
     except Exception:
         raise HTTPException(502,'Telegram delivery failed') from None
     from scanner.store import TOP20_ENTRY_FILTERED
+    if status is None:
+        return {'status':'duplicate_suppressed','ticker':ticker,'action':action,
+                'telegram_status':None,'comparison_log':log_status}
     if status is TOP20_ENTRY_FILTERED:
         return {'status':'filtered_top20','ticker':ticker,'action':action,
                 'telegram_status':None,'comparison_log':log_status}

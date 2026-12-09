@@ -4,6 +4,7 @@ import os
 import sqlite3
 from contextlib import contextmanager
 from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
 
 from .delivery_class import ClassifiedMessage
 
@@ -96,12 +97,30 @@ def drain(store,send,limit=5,prefix=None,now=None,clock=None):
             if not row: break
             id,payload=row
             decoded=json.loads(payload)
+            suppression = None
+            if id.startswith('preopen-watch-v1:') and id.endswith(':watchlist'):
+                suppression = 'internal_only'
+            elif id.endswith(':subscriber') and decoded.get('subscriber_only'):
+                suppression = 'legacy_confirmation_retired'
+            if suppression:
+                tx.execute("UPDATE mf_outbox SET status='skipped' WHERE id=?",(id,))
+                tx.put('telegram:delivery:'+id, {
+                    'private': {'status': suppression}, 'subscriber': {'status': suppression},
+                })
+                results.append({'id':id,'status':'skipped'})
+                continue
             expiry=decoded.get('expires_at')
+            if (not expiry and id.startswith('scanner:')
+                    and id.split(':', 2)[1] < (now or clock()).astimezone(ZoneInfo('America/New_York')).date().isoformat()):
+                tx.execute("UPDATE mf_outbox SET status='expired' WHERE id=?",(id,))
+                results.append({'id':id,'status':'expired'})
+                continue
             if expiry and datetime.fromisoformat(expiry) <= (now or clock()):
                 tx.execute("UPDATE mf_outbox SET status='expired' WHERE id=?",(id,))
                 results.append({'id':id,'status':'expired'})
                 continue
             tx.execute("UPDATE mf_outbox SET status='attempting' WHERE id=?",(id,))
+        destination_receipts = {}
         send_started_at = clock().isoformat()
         try:
             text = decoded['text']
@@ -113,11 +132,15 @@ def drain(store,send,limit=5,prefix=None,now=None,clock=None):
                 status = 'skipped'
             else:
                 result = sender(text)
+                destination_receipts = getattr(result, "destination_receipts", {})
                 status = 'filtered_top20' if result is TOP20_ENTRY_FILTERED else 'sent'
-        except Exception:
+        except Exception as exc:
+            destination_receipts = getattr(exc, 'destination_receipts', {})
             status='uncertain_or_failed'
         send_completed_at = clock().isoformat()
         with store.transaction() as tx:
             tx.execute('UPDATE mf_outbox SET status=? WHERE id=?',(status,id))
+            if isinstance(destination_receipts, dict) and destination_receipts:
+                tx.put('telegram:delivery:'+id, destination_receipts)
         results.append({'id':id,'status':status,'send_started_at':send_started_at,'send_completed_at':send_completed_at})
     return results

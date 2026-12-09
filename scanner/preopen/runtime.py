@@ -177,9 +177,7 @@ def finish(store, send, now, session, c):
         with store.transaction() as tx:
             if not tx.get(PREFIX+'control',{}).get('enabled'): return dict(status='disabled')
             tx.put(key,report)
-            tx.enqueue(PREFIX+day+':watchlist', dict(text=message(report,now),expires_at=(opened-timedelta(minutes=5)).isoformat()))
-    delivery=drain(store,send,prefix=PREFIX+day+':',now=utc())
-    with store.transaction() as tx: tx.put(PREFIX+day+':delivery',delivery or tx.get(PREFIX+day+':delivery',[]))
+    delivery=[]
     return dict(status='finalized',selected=len(report['selected']),quality_counts=report['quality_counts'],delivery=delivery)
 
 
