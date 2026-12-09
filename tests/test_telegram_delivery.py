@@ -61,6 +61,26 @@ class TelegramDeliveryTest(unittest.TestCase):
             deliver("signal", signal_class=SignalClass.TRADINGVIEW)
         self.assertEqual(self.chats(), ["-1001111111111", "-1005818462781"])
 
+    def test_outbox_persists_independent_receipts_without_retry(self):
+        from tempfile import TemporaryDirectory
+        from scanner.store import Store, drain
+
+        self.post.side_effect = [requests.Timeout("sensitive"), self.post.return_value]
+        with TemporaryDirectory() as root:
+            store = Store(root + "/audit.sqlite")
+            with store.transaction() as tx:
+                tx.enqueue("mock-trade", {"text": "signal", "signal_class": SignalClass.CORE150})
+            results = drain(store, deliver)
+            self.assertEqual(results[0]["status"], "uncertain_or_failed")
+            self.assertEqual(drain(store, deliver), [])
+            with store.transaction() as tx:
+                receipts = tx.get("telegram:delivery:mock-trade")
+        self.assertEqual(receipts["private"]["status"], "uncertain_or_failed")
+        self.assertEqual(receipts["subscriber"]["status"], "sent")
+        self.assertTrue(receipts["subscriber"]["completed_at"])
+        self.assertNotIn("sensitive", repr(receipts))
+        self.assertEqual(len(self.chats()), 2)
+
     def test_preview_blocks_both_destinations(self):
         with patch.dict("os.environ", VERCEL_ENV="preview"):
             with self.assertRaisesRegex(RuntimeError,"disabled in Preview"):

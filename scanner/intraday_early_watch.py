@@ -17,7 +17,7 @@ from .store import drain
 
 MIN_5M_LIVE_SCORE=70
 MAX_LIVE_PER_SCAN=3
-MAX_LIVE_PER_DAY=60
+MAX_LIVE_PER_DAY=30
 MAX_OPEN_PER_SCAN=4
 MAX_OPEN_PER_DAY=8
 OPENING_NOTIONAL_MIN=150000
@@ -188,15 +188,22 @@ def live_low_alert(tx,prefix,selected,bucket,now,end,should_send):
     if not previous or (should_send and not v21):
         return dict(new=0,queued=False,baseline=True)
     prev=previous.get("by_ticker",{})
-    observed=[p for p in selected if p["ticker"] in current
-              and prev.get(p["ticker"])!=p["direction"]
-              and p["score"]>=(75 if v21 else MIN_5M_LIVE_SCORE)]
+    qualified=[p for p in selected if p["ticker"] in current]
+    changed=[p for p in qualified if prev.get(p["ticker"])!=p["direction"]]
+    observed=[p for p in changed if p["score"]>=(75 if v21 else MIN_5M_LIVE_SCORE)]
     sent=tx.get(prefix+"early:sent",{})
     budget=max(0,MAX_LIVE_PER_DAY-sum(1 for v in sent.values() if v.get("origin")=="LIVE"))
     eligible=[p for p in sorted(observed,key=lambda r:-r["score"])
               if p["ticker"] not in sent]
     fresh=eligible[:min(budget,MAX_LIVE_PER_SCAN)]
     blocked=eligible[budget:MAX_LIVE_PER_SCAN]
+    rejections=dict(
+        unchanged_direction=len(qualified)-len(changed),
+        below_live_score=len(changed)-len(observed),
+        already_reserved_or_alerted=len(observed)-len(eligible),
+        daily_limit=len(blocked),
+        per_scan_limit=max(0,len(eligible)-MAX_LIVE_PER_SCAN),
+    )
     if blocked:
         tx.put(prefix+"early:live:daily_limit:"+str(bucket),[
             dict(ticker=p["ticker"], direction=p["direction"], score=p["score"],
@@ -217,4 +224,4 @@ def live_low_alert(tx,prefix,selected,bucket,now,end,should_send):
                                    for p in fresh]))
     tx.put(prefix+"early:live:history",events[-40:])
     return dict(new=len(fresh),queued=bool(fresh),baseline=False,candidates=candidates,
-                low_budget_remaining=budget-len(fresh),low_daily_limit_blocked=len(blocked))
+                low_budget_remaining=budget-len(fresh),low_daily_limit_blocked=len(blocked),live_rejection_counts=rejections)

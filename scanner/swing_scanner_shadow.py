@@ -312,7 +312,11 @@ def preclose_worker(store, send, now):
             evidence = reviewed_catalyst(tx, verified)
             pick.update(options_liquidity="NOT_VERIFIED",earnings="NOT_VERIFIED",
                         catalyst="VERIFIED" if evidence else "NOT_VERIFIED",
-                        catalyst_evidence=evidence)
+                        catalyst_evidence=evidence,
+                        driver_evidence={"technical": "CHART_DERIVED",
+                                         "company_catalyst": "VERIFIED" if evidence else "NOT_VERIFIED",
+                                         "earnings": "NOT_VERIFIED",
+                                         "sector": "NOT_ASSESSED"})
         report["intelligence_summary"] = {
             horizon: {
                 "scores_at_100": sum(row["score"]==100 for row in report.get("rows",[])

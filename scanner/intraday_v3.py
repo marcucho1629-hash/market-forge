@@ -173,16 +173,23 @@ def evaluate(sym,bars,opened,end,spy_move=None):
                      else "score_below_minimum"))
     return r
 
+def strong_rejection(row):
+    if row.get("choppy") is True:
+        return "strong_choppy_chart"
+    if row.get("late_chase") is True or row.get("chase") != "LOW":
+        return "strong_low_chase_required"
+    if row.get("score",0) < STRONG_TOP10_SCORE:
+        return "strong_score_below_floor"
+    if row.get("points",{}).get("momentum",0) < STRONG_MOMENTUM_POINTS:
+        return "strong_momentum_points_below_floor"
+    return None
+
 def select(rows,strong=False):
     result=[]
     for side in ("BULLISH","BEARISH"):
         pool=[r for r in rows if r.get("eligible") and r["direction"]==side]
         if strong:
-            pool=[r for r in pool if
-                  r.get("score",0)>=STRONG_TOP10_SCORE and
-                  r.get("chase")=="LOW" and
-                  r.get("points",{}).get("momentum",0)>=STRONG_MOMENTUM_POINTS and
-                  r.get("choppy") is not True and r.get("late_chase") is not True]
+            pool=[r for r in pool if strong_rejection(r) is None]
         result+=sorted(pool,key=lambda r:(-r["score"],r["chase"]!="LOW",r["ticker"]))[:MAX_PER_SIDE]
     names={r["ticker"] for r in result}
     for row in rows:row["selected"]=row["ticker"] in names
@@ -347,6 +354,10 @@ def worker(store,send,now):
         rows=[evaluate(sym,all_bars.get(sym,[]),opened,end,spy_move) for sym in symbols]
         strong_policy=day>=STRONG_START_DATE
         selected=select(rows,strong=strong_policy)
+        shortlist_rejections=Counter(
+            strong_rejection(row) or "strong_rank_cap"
+            for row in rows if strong_policy and row.get("eligible") and not row["selected"]
+        )
         with store.transaction() as tx:
             last=tx.get(prefix+"hourly_last")
             if last is None:
@@ -359,6 +370,7 @@ def worker(store,send,now):
                       ready_count=sum(r["quality"]=="READY" for r in rows),
                       quality_counts=dict(Counter(r["reason"] for r in rows)),
                       selected=selected,rows=rows,statuses=statuses,removed=removed,
+                      shortlist_rejections=dict(shortlist_rejections),
                       baseline="PREOPEN_0720" if last is None else "PRIOR_HOURLY",
                       spy_recent_change_pct=round(spy_move,3) if spy_move is not None else None,
                       feed="iex",mode="WATCH_ONLY",bigdata_calls=0,orders=0,
@@ -426,6 +438,8 @@ def worker(store,send,now):
                     early_candidates=early.get("candidates",[]),
                     rejection_counts={reason:count for reason,count in snap["quality_counts"].items()
                                       if reason!="qualified"},
+                    live_rejection_counts=early.get("live_rejection_counts",{}),
+                    shortlist_rejection_counts=snap["shortlist_rejections"],
                     low_budget_remaining=early.get("low_budget_remaining"),
                     low_daily_limit_blocked=early.get("low_daily_limit_blocked",0),
                     v32_capture=research_capture,v33_capture=v33_research,
@@ -481,7 +495,9 @@ def install(app,storage,send):
                                         "telegram_queued","bigdata_calls",
                                         "early_new","early_queued","low_budget_remaining","low_daily_limit_blocked")}
         safe.update(observed_at=now.isoformat(),candidates=result.get("early_candidates",[]),
-                    rejections=result.get("rejection_counts",{}))
+                    rejections=result.get("rejection_counts",{}),
+                    live_rejections=result.get("live_rejection_counts",{}),
+                    shortlist_rejections=result.get("shortlist_rejection_counts",{}))
         safe["delivery_states"]=[x.get("status") for x in result.get("delivery",[])]
         early_outputs=(result.get("delivery",[]) if result.get("status")=="early_open_scanned"
                        else result.get("early_delivery",[]))
