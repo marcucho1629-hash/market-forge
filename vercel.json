@@ -1,4 +1,9 @@
 {
+  "git": {
+    "deploymentEnabled": {
+      "codex/core150-controlled-dec8": false
+    }
+  },
   "crons": [
     {
       "path": "/scanner/swing-preclose/worker",
