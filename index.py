@@ -7,7 +7,7 @@ from datetime import date, datetime, timezone
 from functools import lru_cache
 
 import requests
-from fastapi import FastAPI, HTTPException, Depends, BackgroundTasks
+from fastapi import FastAPI, HTTPException, Depends, BackgroundTasks, Response
 from fastapi.security import APIKeyHeader
 from openai import OpenAI
 from scanner.core import Config, ET, stamp, finite
@@ -280,6 +280,16 @@ def diagnose_spy(day:date):
         raise HTTPException(503,str(exc)) from None
     except ValueError as exc:
         raise HTTPException(422,str(exc)) from None
+
+
+@app.get('/scanner/diagnostics/preview-runtime',dependencies=[Depends(authorized)])
+def diagnose_preview_runtime(response: Response):
+    if os.getenv('VERCEL_ENV') != 'preview':
+        raise HTTPException(404,'Not found')
+    from scanner.preview_runtime import inspect_runtime
+    report, response.status_code = inspect_runtime(storage)
+    response.headers['Cache-Control'] = 'no-store'
+    return report
 
 
 @app.get('/scanner/diagnostics/preview-alpaca',dependencies=[Depends(authorized)])
