@@ -78,7 +78,24 @@ def now_utc(): return datetime.now(timezone.utc)
 
 @lru_cache
 def storage():
-    url=os.getenv('SCANNER_DATABASE_POSTGRES_URL') or os.getenv('SCANNER_DATABASE_URL')
+    production_url = os.getenv('SCANNER_DATABASE_POSTGRES_URL') or os.getenv('SCANNER_DATABASE_URL')
+    if os.getenv('VERCEL_ENV') == 'preview':
+        from psycopg import Error
+        from psycopg.conninfo import conninfo_to_dict
+        url = os.getenv('SCANNER_PREVIEW_DATABASE_URL', '')
+        try:
+            fields = conninfo_to_dict(url)
+        except (ValueError, Error):
+            raise RuntimeError('Invalid isolated Preview database binding') from None
+        host = fields.get('host', '')
+        if (not url or url == production_url
+                or host.split('.')[0] not in {'ep-rapid-wildflower-aux8c0eq', 'ep-rapid-wildflower-aux8c0eq-pooler'}
+                or not host.endswith('.neon.tech') or ',' in host
+                or {'hostaddr', 'service', 'options'} & fields.keys()
+                or any(os.getenv(k) for k in ('PGHOSTADDR', 'PGSERVICE', 'PGOPTIONS'))):
+            raise RuntimeError('Isolated Preview database binding required')
+    else:
+        url = production_url
     if not url: raise RuntimeError('SCANNER_DATABASE_URL required for persistent scanner logs')
     return Store(url)
 

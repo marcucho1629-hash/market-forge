@@ -1,6 +1,7 @@
 """V2.1 regression: sent-only alerts, time gates, repeat safety and CHOP."""
 import tempfile
 import unittest
+from unittest.mock import patch
 from datetime import datetime, timedelta, timezone
 from scanner.store import Store
 from scanner import v21_direction as v21
@@ -81,28 +82,82 @@ class Integrated(unittest.TestCase):
             if mark_sent:
                 tx.execute("UPDATE mf_outbox SET status='sent' WHERE id=?",(event,))
 
-    def test_confirmation_rejects_unsent_preopen_and_is_idempotent(self):
+    def seed_confirmation(self, **changes):
+        cutoff = "2026-11-23T14:20:00+00:00"
+        picked = dict(ticker="ABC", direction="BULLISH", technical_pass=True,
+                      status="CLEAN", quality="RECONCILED", cutoff=cutoff,
+                      data_end="2026-11-23T14:15:00+00:00",
+                      observed_at="2026-11-23T14:19:00+00:00")
+        report = dict(day=DAY, cutoff=cutoff, selected=[picked], rows=[picked])
+        report.update(changes)
         with self.store.transaction() as tx:
-            tx.put("preopen-watch-v1:"+DAY+":report",
-                   dict(selected=[dict(ticker="ABC",direction="BULLISH")]))
+            tx.put("preopen-watch-v1:"+DAY+":report", report)
             tx.put("early-schedule-shadow:"+DAY+":CONFIRM_0740",
-                   dict(input_frame="5Min",cutoff="2026-11-23T14:40:00+00:00",
+                   dict(day=DAY, stage="CONFIRM_0740", input_frame="5Min",
+                        cutoff="2026-11-23T14:40:00+00:00",
+                        observed_at="2026-11-23T14:40:15+00:00",
                         rows=[dict(ticker="ABC",side="BEARISH",
                                    state="EARLY_FLIP_WATCH",price=98)]))
-            tx.enqueue("preopen-watch-v1:"+DAY+":watchlist",dict(text="preopen"))
-        result=v21.confirm_worker(self.store,self.messages.append,AT)
-        self.assertEqual(result["status"],"preopen_report_or_delivery_missing")
-        self.assertEqual(self.messages,[])
-        with self.store.transaction() as tx:
-            tx.execute("UPDATE mf_outbox SET status='sent' WHERE id=?",
-                       ("preopen-watch-v1:"+DAY+":watchlist",))
-        ok=v21.confirm_worker(self.store,self.messages.append,AT)
+
+    def test_internal_valid_report_confirms_exactly_once(self):
+        self.seed_confirmation()
+        ok = v21.confirm_worker(self.store,self.messages.append,AT)
         self.assertEqual(ok["flipped"],1)
         self.assertEqual(ok["delivery_states"],["sent"])
-        self.assertEqual(len(self.messages),1)
-        retry=v21.confirm_worker(self.store,self.messages.append,AT+timedelta(minutes=1))
+        retry = v21.confirm_worker(self.store,self.messages.append,AT+timedelta(minutes=1))
         self.assertEqual(retry["status"],"already_recorded")
         self.assertEqual(len(self.messages),1)
+        with self.store.transaction() as tx:
+            self.assertEqual(tx.execute("SELECT id FROM mf_outbox").fetchall(),
+                             [("v21-direction:"+DAY+":confirm:msg",)])
+
+    def test_insufficient_input_records_diagnostic_and_can_retry(self):
+        self.seed_confirmation(rows=[dict(ticker="ABC",quality="FETCH_FAILED")])
+        result = v21.confirm_worker(self.store,self.messages.append,AT)
+        self.assertEqual(result["status"],"insufficient_data")
+        with self.store.transaction() as tx:
+            self.assertEqual(tx.get("v21-direction:"+DAY+":confirm:diagnostic"),result)
+            self.assertIsNone(tx.get("v21-direction:"+DAY+":confirm:report"))
+        self.assertEqual(self.messages,[])
+        self.seed_confirmation()
+        self.assertEqual(v21.confirm_worker(self.store,self.messages.append,AT+timedelta(minutes=1))["flipped"],1)
+
+    def test_prior_context_and_wrong_session_timestamp_are_excluded(self):
+        prior = dict(ticker="ABC", direction="BULLISH", technical_pass=True, status="CLEAN",
+                     quality="RECONCILED", cutoff="2026-11-23T14:20:00+00:00",
+                     data_end="2026-11-20T14:15:00+00:00", observed_at="2026-11-23T14:19:00+00:00")
+        self.seed_confirmation(rows=[prior], prior_rth_context={"selected":[prior]})
+        self.assertEqual(v21.confirm_worker(self.store,self.messages.append,AT)["status"],"insufficient_data")
+        self.assertEqual(self.messages,[])
+
+    def test_preview_confirms_internally_but_never_enqueues(self):
+        self.seed_confirmation()
+        with patch.dict("os.environ", VERCEL_ENV="preview"):
+            result = v21.confirm_worker(self.store,self.messages.append,AT)
+        self.assertEqual(result["flipped"],1)
+        self.assertEqual(result["delivery_states"],[])
+        self.assertEqual(self.messages,[])
+        with self.store.transaction() as tx:
+            self.assertEqual(tx.execute("SELECT count(*) FROM mf_outbox").fetchone()[0],0)
+            self.assertIsNotNone(tx.get("v21-direction:"+DAY+":confirm:report"))
+
+    def test_preview_storage_never_falls_back_to_production(self):
+        import index
+        production = "postgresql://fixture@ep-restless-fire-au3mkm70.region.aws.neon.tech/db"
+        preview = "postgresql://fixture@ep-rapid-wildflower-aux8c0eq-pooler.region.aws.neon.tech/db"
+        self.addCleanup(index.storage.cache_clear)
+        index.storage.cache_clear()
+        with patch.dict("os.environ", VERCEL_ENV="preview", SCANNER_DATABASE_POSTGRES_URL=production,
+                        SCANNER_PREVIEW_DATABASE_URL=""):
+            with self.assertRaisesRegex(RuntimeError,"isolated Preview|Isolated Preview"):
+                index.storage()
+        with patch.dict("os.environ", VERCEL_ENV="preview", SCANNER_DATABASE_POSTGRES_URL=production,
+                        SCANNER_PREVIEW_DATABASE_URL=production+"?sslmode=require"):
+            with self.assertRaisesRegex(RuntimeError,"Isolated Preview"):
+                index.storage()
+        with patch.dict("os.environ", VERCEL_ENV="preview", SCANNER_DATABASE_POSTGRES_URL=production,
+                        SCANNER_PREVIEW_DATABASE_URL=preview):
+            self.assertEqual(index.storage().url,preview)
 
     def test_unsent_live_signal_never_enters_flip_tracking(self):
         self.seed_early(False)

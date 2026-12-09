@@ -77,32 +77,83 @@ def confirmation_text(day, rows):
     return output
 
 
+def confirmation_seeds(report, cutoff):
+    """Use the selected current-session rows and their original validation receipt."""
+    from .preopen.core import config, stamp
+
+    if not report or report.get("day") != cutoff.date().isoformat():
+        return []
+    try:
+        if stamp(report["cutoff"]) != cutoff:
+            return []
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return []
+    max_age = timedelta(seconds=config()["max_age_seconds"])
+    rows = {row.get("ticker"): row for row in report.get("rows", [])}
+    seeds = {}
+    for pick in report.get("selected", []):
+        ticker, side = pick.get("ticker"), pick.get("direction")
+        row = rows.get(ticker, {})
+        if (not ticker or side not in SIDES or row.get("direction") != side
+                or row.get("technical_pass") is not True or row.get("status") != "CLEAN"
+                or row.get("quality") not in ("RECONCILED", "SPARSE_RECONCILED")):
+            continue
+        try:
+            end = stamp(row["data_end"])
+            observed = stamp(row["observed_at"])
+            if (stamp(row["cutoff"]) == cutoff and end.date() == cutoff.date()
+                    and cutoff - max_age <= end <= observed <= cutoff):
+                seeds[ticker] = row
+        except (KeyError, TypeError, ValueError, AttributeError):
+            continue
+    return list(seeds.values())
+
+
 def confirm_worker(store, send, now):
     local = now.astimezone(DENVER)
     if not active(now) or local.hour != 7 or local.minute not in (41, 42, 43):
         return {"status": "outside_0740_recheck"}
     day = local.date().isoformat()
     root = "v21-direction:" + day + ":"
+    preview = os.getenv("VERCEL_ENV") == "preview"
     with store.transaction() as tx:
         if tx.get(root + "confirm:report"):
             return {"status": "already_recorded"}
         pre = tx.get("preopen-watch-v1:" + day + ":report")
         early = tx.get("early-schedule-shadow:" + day + ":CONFIRM_0740")
-        if not pre or not sent(tx, "preopen-watch-v1:" + day + ":watchlist"):
-            return {"status": "preopen_report_or_delivery_missing"}
-        if not early or early.get("input_frame") != "5Min" or not early.get("rows"):
-            return {"status": "early_0740_missing"}
-        if not pre.get("selected"):
-            return {"status": "preopen_no_selected"}
-        rows = classify(pre["selected"], early["rows"])
+        pre_cutoff = local.replace(minute=20, second=0, microsecond=0)
+        seeds = confirmation_seeds(pre, pre_cutoff)
+        if not seeds:
+            receipt = dict(status="insufficient_data", reason="no_valid_current_session_premarket_seeds",
+                           observed_at=now.isoformat(), seeded=0)
+            tx.put(root + "confirm:diagnostic", receipt)
+            return receipt
+        from .preopen.core import stamp
+        try:
+            early_cutoff = stamp(early["cutoff"])
+            valid_early = (early["day"] == day and early["stage"] == "CONFIRM_0740"
+                           and early["input_frame"] == "5Min" and bool(early["rows"])
+                           and early_cutoff == local.replace(minute=40, second=0, microsecond=0)
+                           and early_cutoff <= stamp(early["observed_at"]) <= now)
+        except (KeyError, TypeError, ValueError, AttributeError):
+            valid_early = False
+        if not valid_early:
+            receipt = dict(status="insufficient_data", reason="missing_or_invalid_0740_snapshot",
+                           observed_at=now.isoformat(), seeded=len(seeds))
+            tx.put(root + "confirm:diagnostic", receipt)
+            return receipt
+        rows = classify(seeds, early["rows"])
         report = dict(day=day, observed_at=now.isoformat(),
                       cutoff=early.get("cutoff"), rows=rows,
                       entry_signal=False, orders=0, feed="IEX")
         tx.put(root + "confirm:report", report)
-        tx.enqueue(root + "confirm:msg", dict(
-            text=confirmation_text(day, rows),
-            expires_at=(now + timedelta(minutes=4)).isoformat()))
-    delivered = drain(store, send, prefix=root + "confirm:msg", limit=1, now=now)
+        tx.put(root + "confirm:diagnostic", dict(status="recorded", seeded=len(seeds),
+                                                observed_at=now.isoformat()))
+        if not preview:
+            tx.enqueue(root + "confirm:msg", dict(
+                text=confirmation_text(day, rows),
+                expires_at=(now + timedelta(minutes=4)).isoformat()))
+    delivered = [] if preview else drain(store, send, prefix=root + "confirm:msg", limit=1, now=now)
     with store.transaction() as tx:
         report = tx.get(root + "confirm:report")
         report["delivery"] = [x.get("status") for x in delivered]
