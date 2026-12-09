@@ -6,6 +6,7 @@ import re
 import socket
 import ssl
 
+import certifi
 import psycopg
 from psycopg.conninfo import conninfo_to_dict
 
@@ -79,10 +80,16 @@ def inspect_runtime(storage):
         return fail("ENDPOINT_VALIDATION", "UNEXPECTED_ENDPOINT")
 
     result["connectivity"] = "failed"
-    # libpq first supports the system trust store in version 17.
+    # Keep the validated libpq floor for the Preview probe.
     if psycopg.pq.version() < 170000:
         return fail("DRIVER_CONFIGURATION", "UNSUPPORTED_DRIVER_FEATURE", 503)
-    parameters.update(port="5432", sslmode="verify-full", sslrootcert="system",
+    try:
+        ca_bundle = certifi.where()
+        # Validate that the packaged bundle exists and can be read as trust roots.
+        ssl.create_default_context(cafile=ca_bundle)
+    except (OSError, ValueError):
+        return fail("DRIVER_CONFIGURATION", "CA_BUNDLE_UNAVAILABLE", 503)
+    parameters.update(port="5432", sslmode="verify-full", sslrootcert=ca_bundle,
                       sslsni="1", gssencmode="disable", connect_timeout=5)
     stage = "CONNECTION_SETUP"
     try:

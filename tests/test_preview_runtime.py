@@ -4,6 +4,7 @@ import ssl
 import unittest
 from unittest.mock import call, patch
 
+import certifi
 import psycopg
 from fastapi.testclient import TestClient
 
@@ -88,7 +89,9 @@ class PreviewRuntimeTests(unittest.TestCase):
         })
         params = self.connect.call_args.kwargs
         self.assertEqual(params["sslmode"], "verify-full")
-        self.assertEqual(params["sslrootcert"], "system")
+        self.assertEqual(params["sslrootcert"], certifi.where())
+        self.assertEqual(params["sslsni"], "1")
+        self.assertEqual(params["connect_timeout"], 5)
         self.assertEqual(params["gssencmode"], "disable")
         self.assertEqual(params["host"], PREVIEW + "-pooler.us-east-2.aws.neon.tech")
         self.assertEqual(conn.mock_calls, [
@@ -163,3 +166,23 @@ class PreviewRuntimeTests(unittest.TestCase):
                 self.assertEqual(response.status_code, 503)
                 self.assertEqual(response.json()["failure_stage"], stage)
                 self.assertEqual(response.json()["failure_category"], "UNKNOWN")
+
+    def test_unavailable_ca_fails_closed_without_connecting(self):
+        with patch("certifi.where", side_effect=OSError("private certificate path")):
+            response = self.client.get(PATH, headers=AUTH)
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(response.json()["failure_stage"], "DRIVER_CONFIGURATION")
+        self.assertEqual(response.json()["failure_category"], "CA_BUNDLE_UNAVAILABLE")
+        self.assertNotIn("private", response.text)
+        self.connect.assert_not_called()
+
+    def test_hostname_verification_error_remains_fail_closed(self):
+        error = ssl.SSLCertVerificationError("private hostname mismatch")
+        error.verify_code = 62
+        self.connect.side_effect = error
+        response = self.client.get(PATH, headers=AUTH)
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(response.json()["isolation"], "fail")
+        self.assertEqual(response.json()["failure_stage"], "TLS_VERIFICATION")
+        self.assertEqual(response.json()["failure_category"], "CERTIFICATE_VERIFICATION")
+        self.assertNotIn("private", response.text)
