@@ -143,8 +143,8 @@ class Integrated(unittest.TestCase):
 
     def test_preview_storage_never_falls_back_to_production(self):
         import index
-        production = "postgresql://fixture@ep-restless-fire-au3mkm70.region.aws.neon.tech/db"
-        preview = "postgresql://fixture@ep-rapid-wildflower-aux8c0eq-pooler.region.aws.neon.tech/db"
+        production = "postgresql://fixture:fake@ep-restless-fire-au3mkm70.region.aws.neon.tech/db"
+        preview = "postgresql://fixture:fake@ep-rapid-wildflower-aux8c0eq-pooler.region.aws.neon.tech/db"
         self.addCleanup(index.storage.cache_clear)
         index.storage.cache_clear()
         with patch.dict("os.environ", VERCEL_ENV="preview", SCANNER_DATABASE_POSTGRES_URL=production,

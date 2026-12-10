@@ -24,17 +24,23 @@ CREATE TABLE IF NOT EXISTS mf_outbox (id TEXT PRIMARY KEY, status TEXT NOT NULL,
 
 
 class Store:
-    def __init__(self, url):
+    def __init__(self, url, *, connection_parameters=None):
         self.url = url
+        self.connection_parameters = connection_parameters
         self.pg = url.startswith(('postgres://','postgresql://'))
         if os.getenv('VERCEL') and not self.pg:
             raise RuntimeError('Vercel requires durable PostgreSQL SCANNER_DATABASE_URL')
 
+    def connect(self, **kwargs):
+        import psycopg
+        if self.connection_parameters is not None:
+            return psycopg.connect(**self.connection_parameters, **kwargs)
+        return psycopg.connect(self.url, connect_timeout=10, **kwargs)
+
     @contextmanager
     def transaction(self):
         if self.pg:
-            import psycopg
-            conn = psycopg.connect(self.url, connect_timeout=10)
+            conn = self.connect()
         else:
             conn = sqlite3.connect(self.url, timeout=15, isolation_level=None)
         try:

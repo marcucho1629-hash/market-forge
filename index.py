@@ -6,7 +6,7 @@ from datetime import date, datetime, timezone
 from functools import lru_cache
 
 import requests
-from fastapi import FastAPI, HTTPException, Depends, BackgroundTasks
+from fastapi import FastAPI, HTTPException, Depends, BackgroundTasks, Response
 from fastapi.security import APIKeyHeader
 from openai import OpenAI
 from scanner.core import Config, ET, stamp, finite
@@ -80,22 +80,10 @@ def now_utc(): return datetime.now(timezone.utc)
 def storage():
     production_url = os.getenv('SCANNER_DATABASE_POSTGRES_URL') or os.getenv('SCANNER_DATABASE_URL')
     if os.getenv('VERCEL_ENV') == 'preview':
-        from psycopg import Error
-        from psycopg.conninfo import conninfo_to_dict
+        from scanner.preview_runtime import connection_parameters
         url = os.getenv('SCANNER_PREVIEW_DATABASE_URL', '')
-        try:
-            fields = conninfo_to_dict(url)
-        except (ValueError, Error):
-            raise RuntimeError('Invalid isolated Preview database binding') from None
-        host = fields.get('host', '')
-        if (not url or url == production_url
-                or host.split('.')[0] not in {'ep-rapid-wildflower-aux8c0eq', 'ep-rapid-wildflower-aux8c0eq-pooler'}
-                or not host.endswith('.neon.tech') or ',' in host
-                or {'hostaddr', 'service', 'options'} & fields.keys()
-                or any(os.getenv(k) for k in ('PGHOSTADDR', 'PGSERVICE', 'PGOPTIONS'))):
-            raise RuntimeError('Isolated Preview database binding required')
-    else:
-        url = production_url
+        return Store(url, connection_parameters=connection_parameters(url, production_url))
+    url = production_url
     if not url: raise RuntimeError('SCANNER_DATABASE_URL required for persistent scanner logs')
     return Store(url)
 
@@ -104,6 +92,16 @@ def authorized(authorization: str | None=Depends(APIKeyHeader(name="Authorizatio
     secret=os.getenv('CRON_SECRET','')
     if not secret or not hmac.compare_digest(authorization or '', 'Bearer '+secret):
         raise HTTPException(401,'Unauthorized')
+
+
+@app.get('/scanner/diagnostics/preview-runtime', dependencies=[Depends(authorized)])
+def diagnose_preview_runtime(response: Response):
+    if os.getenv('VERCEL_ENV') != 'preview':
+        raise HTTPException(404, 'Not found')
+    from scanner.preview_runtime import inspect_runtime
+    report, response.status_code = inspect_runtime(storage)
+    response.headers['Cache-Control'] = 'no-store'
+    return report
 
 
 def engine():
