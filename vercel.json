@@ -1,4 +1,9 @@
 {
+  "git": {
+    "deploymentEnabled": {
+      "codex/telegram-delivery-recovery": false
+    }
+  },
   "crons": [
     {
       "path": "/scanner/intraday-v3/worker",
