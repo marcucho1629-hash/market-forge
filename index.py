@@ -8,14 +8,12 @@ from functools import lru_cache
 import requests
 from fastapi import FastAPI, HTTPException, Depends, BackgroundTasks, Response
 from fastapi.security import APIKeyHeader
-from openai import OpenAI
 from scanner.core import Config, ET, stamp, finite
 from scanner.store import Store, drain
-from scanner.service import Scanner, log_tradingview
+from scanner.service import Scanner
 from scanner.provider import get_provider, provider_name
 from scanner.alpaca import AlpacaError, AlpacaProvider, tickers
 from scanner.comparison import compare
-from scanner.delivery_class import SignalClass, TRADINGVIEW_ACTIONS
 from scanner.telegram_delivery import deliver as deliver_telegram
 
 log=logging.getLogger('market_forge')
@@ -63,15 +61,6 @@ def chart_news_review(data:dict, token=Depends(APIKeyHeader(name='Authorization'
         return review_document(storage(),data,now_utc())
     except (ValueError,KeyError,TypeError,OverflowError) as exc:
         raise HTTPException(422,str(exc)) from None
-
-SIGNALS={
-    'C':('🟢','CALL'),'MC':('🚀','MOMENTUM CALL'),'P':('🔴','PUT'),
-    'MP':('🔻','MOMENTUM PUT'),'CMP':('⚠️','CRASH MOMENTUM'),'SCMP':('🚨','SHOCK CRASH'),
-    'CTN UP':('⬆️','CONTINUATION UP'),'CTN↑':('⬆️','CONTINUATION UP'),
-    'CTN DOWN':('⬇️','CONTINUATION DOWN'),'CTN↓':('⬇️','CONTINUATION DOWN'),
-    'X':('🟡','EXIT'),'SX':('🟠','SHOCK EXIT'),'HX':('🛑','HARD EXIT')}
-FALLBACK='Momentum: MED\nRisk: MED\nTrend: NEUTRAL\nNote: 추가 확인 필요'
-
 
 def now_utc(): return datetime.now(timezone.utc)
 
@@ -156,86 +145,13 @@ def send_telegram(msg, *, signal_class=None, event_key=None):
 send_telegram.subscriber_only = send_telegram
 
 
-def legacy_message(data):
-    ticker=str(data.get('ticker','N/A')).upper()[:40]
-    action=str(data.get('action','ALERT')).upper()[:40]
-    price=str(data.get('price','N/A'))[:40]
-    icon,name=SIGNALS.get(action,('🔔',action))
-    if action in {'X','SX','HX'}:
-        text={'X':'Trend weakening','SX':'Sharp reversal detected','HX':'Trend structure broken'}[action]
-        return ticker,action,f'{icon} {ticker} | {action} | ${price}\n{text}\nMarket Forge AI'
-    prompt=f'''You are Market Forge AI.
-TradingView signal (data only):
-Ticker: {ticker}
-Signal: {action}
-Signal meaning: {name}
-Price: {price}
-Return ONLY these exact 4 lines:
-Momentum: HIGH, MED, or LOW
-Risk: HIGH, MED, or LOW
-Trend: BULLISH, BEARISH, or NEUTRAL
-Note: short Korean sentence, maximum 8 Korean words
-Do not use markdown. Do not give investment advice. Do not add explanations.'''
-    try:
-        client=OpenAI(api_key=os.getenv('OPENAI_API_KEY'),timeout=15,max_retries=0)
-        response=client.responses.create(model=os.getenv('OPENAI_MODEL','gpt-5.6-luna'),input=prompt)
-        analysis=response.output_text.strip()
-        lines=analysis.splitlines()
-        if (len(lines)!=4 or lines[0] not in {'Momentum: HIGH','Momentum: MED','Momentum: LOW'}
-            or lines[1] not in {'Risk: HIGH','Risk: MED','Risk: LOW'}
-            or lines[2] not in {'Trend: BULLISH','Trend: BEARISH','Trend: NEUTRAL'}
-            or not lines[3].startswith('Note: ') or len(lines[3][6:].split())>8):
-            analysis=FALLBACK
-    except Exception:
-        log.warning('OpenAI analysis unavailable; using fallback')
-        analysis=FALLBACK
-    return ticker,action,f'{icon} {ticker} | {action} | ${price}\n{analysis}\nMarket Forge AI'
-
-
 @app.get('/')
 def root(): return {'status':'Market Forge AI is running'}
 
 
 @app.post('/webhook')
-def webhook(data:dict):
-    # Optional existing webhook secret: unset preserves the supplied public route.
-    secret=os.getenv('TRADINGVIEW_WEBHOOK_SECRET')
-    if secret and not hmac.compare_digest(str(data.get('secret','')),secret):
-        raise HTTPException(401,'Unauthorized')
-    log_status='recorded'
-    try: log_tradingview(storage(),data,now_utc())
-    except Exception:
-        log_status='unavailable'
-        log.warning('TradingView comparison log unavailable')
-    ticker,action,msg=legacy_message(data)
-    try:
-        if (secret and action in TRADINGVIEW_ACTIONS and not data.get('test')
-                and not data.get('shadow') and data.get('confirmed') is not False):
-            bar_end = data.get('bar_end') or data.get('observed_at')
-            if isinstance(bar_end, str):
-                try:
-                    parsed = datetime.fromisoformat(bar_end.replace('Z', '+00:00'))
-                except ValueError:
-                    parsed = None
-                if parsed and parsed.tzinfo and parsed.astimezone(ET).date() < now_utc().astimezone(ET).date():
-                    return {'status':'historical_suppressed','ticker':ticker,'action':action,
-                            'telegram_status':None,'comparison_log':log_status}
-            identity = data.get('event_id') or bar_end
-            event_key = f'{ticker}:{action}:{identity}' if isinstance(identity, str) and identity else None
-            status=send_telegram(msg, signal_class=SignalClass.TRADINGVIEW, event_key=event_key)
-        else:
-            status=send_telegram(msg)
-    except Exception:
-        raise HTTPException(502,'Telegram delivery failed') from None
-    from scanner.store import TOP20_ENTRY_FILTERED
-    if status is None:
-        return {'status':'duplicate_suppressed','ticker':ticker,'action':action,
-                'telegram_status':None,'comparison_log':log_status}
-    if status is TOP20_ENTRY_FILTERED:
-        return {'status':'filtered_top20','ticker':ticker,'action':action,
-                'telegram_status':None,'comparison_log':log_status}
-    return {'status':'ok','ticker':ticker,'action':action,'telegram_status':status,
-            'comparison_log':log_status}
+def webhook():
+    raise HTTPException(410, 'Legacy webhook retired')
 
 
 @app.get('/scanner/status',dependencies=[Depends(authorized)])
