@@ -163,6 +163,18 @@ class ResearchStages(unittest.TestCase):
                              ("early-direction-live:2026-11-18:MOMENTUM_0733",)).fetchone()
         self.assertEqual(alert[0],"sent")
 
+    def test_0733_balanced_cap_without_forced_fill(self):
+        base = dict(state="EARLY_MOMENTUM_PRELIM", price=115,
+                    spy_relative_pct=1.0, iex_notional=900000, entry=False)
+        bulls = [dict(base, ticker=f"B{i}", side="BULLISH", session_pct=0.8)
+                 for i in range(7)]
+        bears = [dict(base, ticker=f"S{i}", side="BEARISH", session_pct=-0.8)
+                 for i in range(7)]
+        for short_count in (7, 2):
+            picks = e.direction_candidates("MOMENTUM_0733", bulls + bears[:short_count], {})
+            self.assertEqual(sum(p["side"] == "BULLISH" for p in picks), 5)
+            self.assertEqual(sum(p["side"] == "BEARISH" for p in picks), min(5, short_count))
+
     def test_direction_candidates_reject_chasing_and_repeated_same_side(self):
         rows=[dict(ticker="PANW",side="BEARISH",state="EARLY_MOMENTUM_PRELIM",
                    price=300,session_pct=-.9,spy_relative_pct=.85,

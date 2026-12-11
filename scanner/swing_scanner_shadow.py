@@ -18,7 +18,7 @@ from .free_iex import DENVER,auth,utc,DataError
 from .preopen.runtime import fetch
 from .store import drain
 from .early_underlyings import SYMBOLS
-from .swing_intelligence import annotate, reviewed_catalyst
+from .swing_intelligence import annotate, reviewed_catalyst, structural_targets
 
 PREFIX="swing-scan-shadow-v1:"
 UNIVERSE=list(SYMBOLS)
@@ -189,6 +189,10 @@ def rank(data,day,closed,*,daily_day=None,min_session_hours=4,preclose=False):
     if preclose:
         for row in result:
             row["intelligence"] = annotate(row, daily[row["ticker"]], hourly[row["ticker"]])
+            plan = row["intelligence"]["plan"]
+            if plan and os.getenv("VERCEL_ENV") == "preview":
+                row["intelligence"]["structural_target_research"] = structural_targets(
+                    plan, daily[row["ticker"]], hourly[row["ticker"]], row["direction"], row["horizon"])
     picks=[]
     for h in horizons:
         for side in ("BULLISH","BEARISH"):

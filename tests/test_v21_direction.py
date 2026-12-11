@@ -171,8 +171,16 @@ class Integrated(unittest.TestCase):
         self.assertEqual(v21.monitor_worker(self.store, self.messages.append, MON)["tracked"], 0)
         with patch.dict("os.environ", VERCEL_ENV="preview"):
             result = v21.monitor_worker(self.store, self.messages.append, MON)
-            self.assertEqual(result["tracked"], 1)
-            self.assertEqual(v21.monitor_worker(self.store, self.messages.append, MON)["status"],
+            self.assertEqual((result["tracked"], result["weakness"], result["confirmed_flip"]),
+                             (1, 1, 0))
+            nxt = MON + timedelta(minutes=5)
+            with self.store.transaction() as tx:
+                tx.put("intraday-v3:" + DAY + ":latest",
+                       snap(nxt, cutoff + timedelta(minutes=5)))
+            result = v21.monitor_worker(self.store, self.messages.append, nxt)
+            self.assertEqual((result["weakness"], result["confirmed_flip"]), (0, 1))
+            self.assertEqual(result["delivery_states"], [])
+            self.assertEqual(v21.monitor_worker(self.store, self.messages.append, nxt)["status"],
                              "already_monitored")
         with self.store.transaction() as tx:
             self.assertIn("ABC", tx.get("v21-preview:" + DAY + ":monitor:state"))

@@ -60,6 +60,7 @@ def estimate(bars, *, cutoff, entry, direction, target, stop, seed=0):
         "stop_before_target_60m": hits["stop"] / PATHS,
         "neither_60m": hits["neither"] / PATHS,
         "horizons": {h: {"positive_probability": sum(r > 0 for r in values) / PATHS,
-                         "expected_directional_return": fmean(values)}
+                         "expected_directional_return": fmean(values),
+                         "directional_return_p05": sorted(values)[PATHS // 20 - 1]}
                      for h, values in outcomes.items()},
     }

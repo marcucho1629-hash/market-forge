@@ -63,6 +63,36 @@ def annotate(row, daily, hourly):
     return dict(classification="HIGH CONFIDENCE" if high else "WATCH", reasons=reasons, plan=plan)
 
 
+def structural_targets(plan, daily, hourly, direction, horizon):
+    """Alternative research targets from confirmed pivots of the horizon's timeframe."""
+    source, bars, width = {
+        "Overnight": ("hourly", hourly[-30:], 2),
+        "2-5": ("daily", daily[-30:], 2),
+        "5-10": ("daily", daily[-60:], 3),
+    }[horizon]
+    side = 1 if direction == "BULLISH" else -1
+    field = "h" if side == 1 else "l"
+    entry = plan["risk_reference"]
+    risk = side * (entry - plan["invalidation"])
+    observed = set()
+    for i in range(width, len(bars) - width):
+        level = bars[i][field]
+        neighbors = bars[i-width:i] + bars[i+1:i+width+1]
+        if side * (level - entry) > 0 and all(
+            side * (level - neighbor[field]) > 0 for neighbor in neighbors
+        ):
+            observed.add(level)
+    targets = sorted(observed, reverse=side == -1)[:2] if risk > 0 else []
+    return {
+        "source": source, "pivot_width": width,
+        "targets": [
+            {"price": level, "move_pct": round(100 * side * (level - entry) / entry, 3),
+             "reward_to_risk": round(side * (level - entry) / risk, 3)}
+            for level in targets
+        ],
+    }
+
+
 def reviewed_catalyst(tx, evidence):
     if not evidence:
         return None

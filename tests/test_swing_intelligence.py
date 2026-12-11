@@ -1,7 +1,7 @@
 import unittest
 
 from scanner.research.swing_outcomes import outcome
-from scanner.swing_intelligence import annotate, price_plan, reviewed_catalyst
+from scanner.swing_intelligence import annotate, price_plan, reviewed_catalyst, structural_targets
 
 
 class SwingIntelligence(unittest.TestCase):
@@ -40,6 +40,17 @@ class SwingIntelligence(unittest.TestCase):
         self.assertIsNone(plan["target_1_meets_2r"])
         blocked=annotate(dict(self.row,eligible=False,reason="choppy_daily"),self.daily,self.hourly)
         self.assertEqual(blocked,dict(classification="BLOCKED",reasons=["choppy_daily"],plan=None))
+
+    def test_structural_targets_use_confirmed_observed_horizon_levels(self):
+        daily = [{"h": h, "l": 99} for h in (102, 103, 108, 103, 102, 115)]
+        plan = {"risk_reference": 101, "invalidation": 100}
+        result = structural_targets(plan, daily, [], "BULLISH", "2-5")
+        self.assertEqual(result["targets"], [{"price": 108, "move_pct": 6.931,
+                                               "reward_to_risk": 7.0}])
+        self.assertEqual(structural_targets(plan, daily, [], "BULLISH", "5-10")
+                         ["targets"], [])
+        self.assertEqual(structural_targets(plan, daily, [], "BULLISH", "Overnight")
+                         ["targets"], [])
 
     def test_catalyst_requires_matching_reviewed_source_document(self):
         evidence=dict(document_id="doc",source="Bigdata.com",published_at="t",first_seen_at="u",
