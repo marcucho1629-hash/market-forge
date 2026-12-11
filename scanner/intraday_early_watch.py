@@ -15,9 +15,9 @@ from .free_iex import DENVER
 from .preopen.core import validate
 from .store import drain
 
-MIN_5M_LIVE_SCORE=60
+MIN_5M_LIVE_SCORE=70
 MAX_LIVE_PER_SCAN=3
-MAX_LIVE_PER_DAY=12
+MAX_LIVE_PER_DAY=30
 MAX_OPEN_PER_SCAN=4
 MAX_OPEN_PER_DAY=8
 OPENING_NOTIONAL_MIN=150000
@@ -158,7 +158,10 @@ def opening_worker(store,send,now,opened,end,day,prefix,symbols,gather,observer=
             tx.put(prefix+"early:open:lease",{})
         delivered=drain(store,send,prefix=prefix+"early:open:msg:",now=now,limit=2)
         result=dict(status="early_open_scanned",qualified=len(qualified),new=len(fresh),
-                    telegram_queued=bool(fresh),delivery=delivered,asof=end.isoformat())
+                    telegram_queued=bool(fresh),delivery=delivered,asof=end.isoformat(),
+                    early_candidates=[{key:p.get(key) for key in ("ticker","direction","score","chase")}
+                                      for p in fresh],
+                    rejection_counts=dict(Counter(r["reason"] for r in rows if not r["eligible"])))
         if observer is not None:result["research_observer"]=observer_state
         return result
     except Exception:
@@ -185,13 +188,27 @@ def live_low_alert(tx,prefix,selected,bucket,now,end,should_send):
     if not previous or (should_send and not v21):
         return dict(new=0,queued=False,baseline=True)
     prev=previous.get("by_ticker",{})
-    observed=[p for p in selected if p["ticker"] in current
-              and prev.get(p["ticker"])!=p["direction"]
-              and p["score"]>=(75 if v21 else MIN_5M_LIVE_SCORE)]
+    qualified=[p for p in selected if p["ticker"] in current]
+    changed=[p for p in qualified if prev.get(p["ticker"])!=p["direction"]]
+    observed=[p for p in changed if p["score"]>=(75 if v21 else MIN_5M_LIVE_SCORE)]
     sent=tx.get(prefix+"early:sent",{})
     budget=max(0,MAX_LIVE_PER_DAY-sum(1 for v in sent.values() if v.get("origin")=="LIVE"))
-    fresh=[p for p in sorted(observed,key=lambda r:-r["score"])
-           if p["ticker"] not in sent][:min(budget,MAX_LIVE_PER_SCAN)]
+    eligible=[p for p in sorted(observed,key=lambda r:-r["score"])
+              if p["ticker"] not in sent]
+    fresh=eligible[:min(budget,MAX_LIVE_PER_SCAN)]
+    blocked=eligible[budget:MAX_LIVE_PER_SCAN]
+    rejections=dict(
+        unchanged_direction=len(qualified)-len(changed),
+        below_live_score=len(changed)-len(observed),
+        already_reserved_or_alerted=len(observed)-len(eligible),
+        daily_limit=len(blocked),
+        per_scan_limit=max(0,len(eligible)-MAX_LIVE_PER_SCAN),
+    )
+    if blocked:
+        tx.put(prefix+"early:live:daily_limit:"+str(bucket),[
+            dict(ticker=p["ticker"], direction=p["direction"], score=p["score"],
+                 at=now.isoformat(), asof=end.isoformat(), reason="low_daily_limit")
+            for p in blocked])
     if fresh:
         for p in fresh:sent[p["ticker"]]=dict(side=p["direction"],at=now.isoformat(),origin="LIVE")
         tx.put(prefix+"early:sent",sent)
@@ -199,10 +216,12 @@ def live_low_alert(tx,prefix,selected,bucket,now,end,should_send):
             text=live_watch_text(fresh,now,end),
             signal_class=SignalClass.CORE150,
             expires_at=(now+timedelta(minutes=7)).isoformat()))
+    candidates=[{key:p[key] for key in ("ticker","direction","score","chase")} for p in fresh]
     events=tx.get(prefix+"early:live:history",[])
     events.append(dict(at=now.isoformat(),asof=end.isoformat(),new=len(fresh),
                        detected=len(observed),suppressed=len(observed)-len(fresh),
                        candidates=[dict(ticker=p["ticker"],direction=p["direction"],score=p["score"])
                                    for p in fresh]))
     tx.put(prefix+"early:live:history",events[-40:])
-    return dict(new=len(fresh),queued=bool(fresh),baseline=False)
+    return dict(new=len(fresh),queued=bool(fresh),baseline=False,candidates=candidates,
+                low_budget_remaining=budget-len(fresh),low_daily_limit_blocked=len(blocked),live_rejection_counts=rejections)

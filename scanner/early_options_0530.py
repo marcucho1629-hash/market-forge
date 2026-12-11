@@ -1,12 +1,14 @@
 """Isolated 05:30-07:25 MT extended-options UNDERLYING watch; no trades."""
 import hmac
+import json
 import os
 from datetime import timedelta, time
 
 from fastapi import HTTPException, Request
-from .free_iex import DENVER, calendar, bounds, utc, api, DataError
+from .calendar import schedule
+from .free_iex import DENVER, ET, calendar, bounds, utc, api, DataError
 from .preopen.core import validate, stamp
-from .early_schedule_shadow import first_three_1m, flip_five_1m
+from .early_schedule_shadow import first_three_1m, flip_five_1m, prior_early_directions
 from .intraday_v3 import evaluate, select, change
 from .store import drain
 
@@ -18,13 +20,14 @@ from .early_underlyings import SYMBOLS
 def slot(now):
     local = now.astimezone(DENVER)
     t = local.replace(second=0,microsecond=0).time().replace(tzinfo=None)
-    if local.weekday() >= 5 or not time(5,30) <= t <= time(7,25):
+    if local.weekday() >= 5 or not time(5,30) <= t <= time(7,26):
         return None
-    if local.minute % 5 != 0:
+    delay = local.minute % 5
+    if delay > 1:
         return None
     return (local.date().isoformat(),
             local.replace(hour=5,minute=30,second=0,microsecond=0),
-            local.replace(second=0,microsecond=0))
+            local.replace(second=0,microsecond=0)-timedelta(minutes=delay))
 
 
 def sip_bars(symbols, frame, start, end):
@@ -99,12 +102,28 @@ def candidates(one,five,opened,cutoff):
     return picks[:5],len(last5)
 
 
+def market_session(now):
+    try:
+        market, _ = calendar(now)
+        return market
+    except DataError as exc:
+        if str(exc) not in ("alpaca_http_401", "alpaca_http_403"):
+            raise
+        # Account endpoint failures do not establish a market-data failure.
+        session = schedule(now.astimezone(ET).date().isoformat())
+        if not session["is_open"]:
+            return None
+        return {"date":session["date"],
+                **{field:stamp(session[field]).astimezone(ET).strftime("%H:%M")
+                   for field in ("open","close")}}
+
+
 def regular_open_handoff(store,now):
     """Record a clean 07:30 MT boundary; do not reuse premkt as RTH bars."""
     local=now.astimezone(DENVER)
     if local.weekday()>=5 or local.hour!=7 or local.minute!=30:
         return None
-    market,_=calendar(now)
+    market=market_session(now)
     if not market or market.get("date")!=local.date().isoformat():
         return {"status":"market_closed","orders":0}
     opened,_=bounds(market)
@@ -138,25 +157,37 @@ def regular_open_handoff(store,now):
 
 
 def worker(store,send,now):
-    handoff=regular_open_handoff(store,now)
+    try:
+        handoff=regular_open_handoff(store,now)
+    except DataError as exc:
+        return {"status":"calendar_api_error","error":str(exc)}
     if handoff is not None:return handoff
     period=slot(now)
     if not period: return {"status":"outside_schedule"}
     day,opened,cutoff=period
-    market,_=calendar(now)
+    try:
+        market=market_session(now)
+    except DataError as exc:
+        return {"status":"calendar_api_error","error":str(exc)}
     if not market or market.get("date")!=day: return {"status":"market_closed"}
     key=PREFIX+day+":slot:"+cutoff.strftime("%H%M")
     with store.transaction() as tx:
         if tx.get(key):return {"status":"already_scanned"}
     if cutoff==opened:
-        with store.transaction() as tx:tx.put(key,{"status":"warmup"})
-        return {"status":"warmup","first_closed_5m":"05:35 MT"}
+        result = dict(status="waiting_for_first_complete_bar",
+                      asof=cutoff.isoformat(),
+                      first_closed_5m=(cutoff+timedelta(minutes=5)).isoformat())
+        with store.transaction() as tx:
+            tx.put(key,result)
+        return result
     try:
         one=sip_bars(SYMBOLS,"1Min",opened,cutoff)
         five=sip_bars(SYMBOLS,"5Min",opened,cutoff)
         picks,valid=candidates(one,five,opened,cutoff)
-    except (DataError,ValueError,KeyError,TypeError):
-        return {"status":"sip_data_unavailable"}
+    except DataError as exc:
+        return {"status":"sip_api_error","error":str(exc),"asof":cutoff.isoformat()}
+    except (ValueError,KeyError,TypeError):
+        return {"status":"sip_processing_error","asof":cutoff.isoformat()}
     if picks is None:
         return {"status":"no_complete_fresh_sip","valid":valid}
     pending=[]
@@ -164,8 +195,9 @@ def worker(store,send,now):
         if tx.get(key):return {"status":"already_scanned"}
         oldkey=PREFIX+day+":notified"
         old=tx.get(oldkey,{})
+        prior=prior_early_directions(tx,day)
         for p in picks:
-            if old.get(p["ticker"])==p["side"]:continue
+            if prior.get(p["ticker"],{}).get("side")==p["side"]:continue
             pending.append(p)
             old[p["ticker"]]=p["side"]
         tx.put(oldkey,old)
@@ -173,8 +205,8 @@ def worker(store,send,now):
             at=now.isoformat(),cutoff=cutoff.isoformat(),feed="SIP_STOCK",
             mode="WATCH_ONLY",options_quotes="UNVERIFIED",
             robinhood_eligibility="UNVERIFIED",selected=picks))
-        tx.put(key,{"status":"scanned","count":len(picks)})
-        if pending:
+        tx.put(key,{"status":"scanned" if picks else "no_candidates","count":len(picks)})
+        if pending and send is not None:
             m=now.astimezone(DENVER)
             lines=[f"MARKET FORGE AI | EARLY OPTIONS {m:%H:%M} MT",
                    "SIP 기초주식 모멘텀 · WATCH ONLY · 주문 아님",
@@ -186,9 +218,11 @@ def worker(store,send,now):
             tx.enqueue(PREFIX+day+":msg:"+cutoff.strftime("%H%M"),
                        {"text":"\n".join(lines),
                         "expires_at":(now+timedelta(minutes=5)).isoformat()})
-    sent=drain(store,send,prefix=PREFIX+day+":msg:",now=utc(),limit=3) if pending else []
-    return {"status":"scanned","asof":cutoff.isoformat(),"candidates":len(picks),
-            "new":len(pending),"feed":"SIP","options":"UNVERIFIED",
+    sent=drain(store,send,prefix=PREFIX+day+":msg:",now=utc(),limit=3) if pending and send is not None else []
+    return {"status":"scanned" if picks else "no_candidates","asof":cutoff.isoformat(),"candidates":len(picks),
+            "new":len(pending),"feed":"SIP","options":"UNVERIFIED","valid":valid,
+            "candidate_details":[{key:p.get(key) for key in ("ticker","side","state","score","chase")}
+                                 for p in picks],
             "delivery_states":[d.get("status") for d in sent],"orders":0}
 
 
@@ -199,4 +233,15 @@ def install(app,storage,send):
         if not secret or not hmac.compare_digest(
               request.headers.get("authorization",""),"Bearer "+secret):
             raise HTTPException(401,"Unauthorized")
-        return worker(storage(),send,utc())
+        delivery = None if os.getenv("VERCEL_ENV") == "preview" else send
+        now = utc()
+        period = slot(now)
+        result = worker(storage(),delivery,now)
+        safe = {key:value for key,value in result.items() if key != "error"}
+        error = result.get("error")
+        if error in {f"alpaca_http_{code}" for code in (400,401,403,404,429,500,502,503,504)}:
+            safe["error"] = error
+        print("EARLY_OPTIONS_0530 " + json.dumps(
+            dict(safe, observed_at=now.isoformat(), slot=period[2].isoformat() if period else None,
+                 requested_feed="sip", universe=len(SYMBOLS)), sort_keys=True), flush=True)
+        return result

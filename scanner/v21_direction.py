@@ -16,7 +16,7 @@ START = "2026-11-23"
 STAGES = ("MOMENTUM_0733", "POSSIBLE_FLIP_0735", "CONFIRM_0740", "EARLY_150_0745")
 SIDES = {"BULLISH", "BEARISH"}
 QUALIFIED_0740 = {"EARLY_MOMENTUM_WATCH", "EARLY_FLIP_WATCH"}
-MAX_WEAKNESS_DAILY = 12   # Noncritical one-bar warnings cannot exhaust Flip capacity.
+MAX_WEAKNESS_DAILY = 60   # Noncritical one-bar warnings cannot exhaust Flip capacity.
 MAX_CONFIRMED_FLIP_DAILY = 40  # Independent of WEAKNESS; each sent ticker flips at most once.
 MAX_SCAN = 4
 
@@ -206,6 +206,18 @@ def sent_directions(tx, day):
     return sorted(found, key=lambda x: (x["at"], x["ticker"]))
 
 
+def preview_directions(tx, day, cutoff):
+    """Track qualified Preview LOW decisions from the scanner's own journal."""
+    return [
+        dict(ticker=p["ticker"], side=p["direction"], first_price=p.get("price"),
+             at=record["at"], source="PREVIEW_FIVE_MIN_LOW")
+        for record in tx.get("intraday-v3:" + day + ":early:live:history", [])
+        if datetime.fromisoformat(record["asof"]) <= cutoff
+        for p in record["candidates"]
+        if p.get("direction") in SIDES
+    ]
+
+
 def step_direction(entry, row, cutoff):
     last = entry.get("last_bar")
     if last and cutoff <= datetime.fromisoformat(last):
@@ -260,7 +272,8 @@ def monitor_worker(store, send, now):
     if not active(now) or not 8 <= local.hour <= 13:
         return {"status": "outside_monitor_hours"}
     day = local.date().isoformat()
-    prefix = "v21-direction:" + day + ":"
+    preview = os.getenv("VERCEL_ENV") == "preview"
+    prefix = ("v21-preview:" if preview else "v21-direction:") + day + ":"
     with store.transaction() as tx:
         snap = tx.get("intraday-v3:" + day + ":latest")
         if not snap or not snap.get("at") or not snap.get("bar_cutoff"):
@@ -273,7 +286,7 @@ def monitor_worker(store, send, now):
         if tx.get(prefix + "monitor:bucket:" + bucket):
             return {"status": "already_monitored"}
         state = tx.get(prefix + "monitor:state", {})
-        for e in sent_directions(tx, day):
+        for e in (preview_directions(tx, day, cutoff) if preview else sent_directions(tx, day)):
             old = state.get(e["ticker"])
             if not old or old["side"] != e["side"]:
                 state[e["ticker"]] = dict(side=e["side"], at=e["at"], source=e["source"],
@@ -297,17 +310,23 @@ def monitor_worker(store, send, now):
                 row = rows.get(ticker, {})
                 proposals.append(dict(ticker=ticker, kind=kind,
                     original=entry["side"], current=row["direction"],
-                    price=row.get("price")))
+                    price=row.get("price"), score=row.get("score")))
             state[ticker] = entry
         # High-severity confirmed reversals have first claim on the per-scan
         # throughput, even if the ticker sorts after many one-bar weaknesses.
         proposals.sort(key=lambda event:(event["kind"] != "CONFIRMED_FLIP", event["ticker"]))
         outgoing = []
+        daily_limit_blocked = []
         rejected = {"weakness_budget": 0, "flip_budget": 0, "scan_limit": 0}
         for event in proposals:
             kind = event["kind"]
             if budgets[kind] <= 0:
-                rejected["flip_budget" if kind == "CONFIRMED_FLIP" else "weakness_budget"] += 1
+                reason = "flip_budget" if kind == "CONFIRMED_FLIP" else "weakness_budget"
+                rejected[reason] += 1
+                daily_limit_blocked.append(dict(
+                    ticker=event["ticker"], direction=event["current"], kind=kind,
+                    score=event["score"], at=now.isoformat(), asof=cutoff.isoformat(),
+                    reason=reason))
                 continue
             if len(outgoing) >= MAX_SCAN:
                 rejected["scan_limit"] += 1
@@ -324,17 +343,25 @@ def monitor_worker(store, send, now):
                dict(at=now.isoformat(), tracked=len(state), warnings=len(outgoing),
                     weakness_sent=sum(e["kind"] == "WEAKNESS" for e in outgoing),
                     flips_sent=sum(e["kind"] == "CONFIRMED_FLIP" for e in outgoing),
-                    suppressed=rejected, budgets_remaining=budgets))
+                    suppressed=rejected, budgets_remaining=budgets,
+                    daily_limit_blocked=daily_limit_blocked))
         if outgoing:
             key = prefix + "monitor:msg:" + bucket
-            tx.enqueue(key, dict(text=flip_text(now, cutoff, outgoing),
-                                 signal_class=SignalClass.DIRECTION_MONITOR,
-                                 expires_at=(now + timedelta(minutes=4)).isoformat()))
+            if not preview:
+                tx.enqueue(key, dict(text=flip_text(now, cutoff, outgoing),
+                                     signal_class=SignalClass.DIRECTION_MONITOR,
+                                     expires_at=(now + timedelta(minutes=4)).isoformat()))
             notices.append(dict(at=now.isoformat(), cutoff=cutoff.isoformat(),
                                 id=key, items=outgoing))
             tx.put(prefix + "monitor:notices", notices)
-    delivery = drain(store, send, prefix=prefix + "monitor:msg:", now=now, limit=1) if outgoing else []
+    delivery = drain(store, send, prefix=prefix + "monitor:msg:", now=now, limit=1) if outgoing and not preview else []
     return dict(status="monitored", tracked=len(state), warnings=len(outgoing),
+                observed_at=now.isoformat(),cutoff=cutoff.isoformat(),
+                snapshot_observed_at=observed.isoformat(),
+                cutoff_to_monitor_seconds=(now-cutoff).total_seconds(),
+                events=[{key:event[key] for key in ("ticker","kind")} for event in outgoing],
+                delivery_timing=[{key:item[key] for key in ("send_started_at","send_completed_at")
+                                  if key in item} for item in delivery],
                 weakness=sum(e["kind"] == "WEAKNESS" for e in outgoing),
                 confirmed_flip=sum(e["kind"] == "CONFIRMED_FLIP" for e in outgoing),
                 suppressed=rejected, budgets_remaining=budgets,

@@ -1,25 +1,25 @@
 {
   "git": {
     "deploymentEnabled": {
-      "codex/telegram-delivery-recovery": false
+      "codex/dec10-research-integration": false
     }
   },
   "crons": [
+    {
+      "path": "/scanner/swing-preclose/worker",
+      "schedule": "55-59 16,17,18,19,20 * * 1-5"
+    },
+    {
+      "path": "/preopen-watch/worker",
+      "schedule": "10-24 13,14 * * 1-5"
+    },
     {
       "path": "/scanner/intraday-v3/worker",
       "schedule": "2-57/5 13-20 * * 1-5"
     },
     {
-      "path": "/scanner/overnight-1340/worker",
-      "schedule": "40 19,20 * * 1-5"
-    },
-    {
       "path": "/scanner/v31-shadow/worker",
       "schedule": "7 20,21 * * 1-5"
-    },
-    {
-      "path": "/scanner/swing-shadow/worker",
-      "schedule": "25,32,37 20,21 * * 1-5"
     },
     {
       "path": "/scanner/swing-health/worker",
@@ -39,7 +39,7 @@
     },
     {
       "path": "/scanner/early-schedule-shadow/worker",
-      "schedule": "33,34,35,36,40,41,45,46 13,14 * * 1-5"
+      "schedule": "25,26,33,34,35,36,40,41,45,46 13,14 * * 1-5"
     },
     {
       "path": "/scanner/v21/confirm-worker",
@@ -51,11 +51,19 @@
     },
     {
       "path": "/scanner/early-options-0530/worker",
-      "schedule": "*/5 11-14 * * 1-5"
+      "schedule": "0,1,5,6,10,11,15,16,20,21,25,26,30,31,35,36,40,41,45,46,50,51,55,56 11-14 * * 1-5"
     },
     {
       "path": "/scanner/v22/weakness-3m-shadow/worker",
       "schedule": "*/3 13-20 * * 1-5"
+    },
+    {
+      "path": "/scanner/technical-shadow/worker",
+      "schedule": "* 13-21 * * 1-5"
+    },
+    {
+      "path": "/scanner/catalyst-watch/worker",
+      "schedule": "*/15 11-21 * * 1-5"
     }
   ]
 }

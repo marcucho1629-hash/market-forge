@@ -124,15 +124,33 @@ class NewLow(unittest.TestCase):
         self.assertEqual(third["new"],0)
         self.assertEqual(report[-2]["candidates"][0]["ticker"],"HIMS")
         self.assertEqual(len(row),1)
-    def test_high_med_choppy_and_score_under60_cannot_alert(self):
+    def test_non_low_choppy_and_score_under70_cannot_alert(self):
         with self.store.transaction() as tx:
             e.live_low_alert(tx,self.prefix,[],1,SEED_TIME,OPEN+timedelta(minutes=40),True)
             values=[candidate("NVDA",chase="HIGH"),candidate("AAPL",chase="MED"),
-                    candidate("TSLA",score=57),dict(candidate("HIMS"),choppy=True),
+                    candidate("TSLA",score=69),candidate("RCL",chase="UNKNOWN"),
+                    dict(candidate("HIMS"),choppy=True),
                     dict(candidate("AMD"),late_chase=True)]
             r=e.live_low_alert(tx,self.prefix,values,2,
                               SEED_TIME+timedelta(minutes=5),OPEN+timedelta(minutes=45),False)
         self.assertFalse(r["queued"])
+    def test_daily_limit_30_and_per_scan_limit_3(self):
+        cutoff = OPEN.replace(month=12, day=8) + timedelta(minutes=45)
+        with self.store.transaction() as tx:
+            tx.put(self.prefix+"early:low_previous", {"by_ticker": {}})
+            sent = {f"OLD{i}": {"origin": "LIVE"} for i in range(29)}
+            sent["OPENING"] = {"origin": "OPEN"}
+            tx.put(self.prefix+"early:sent", sent)
+            values = [candidate(f"NEW{i}", score=90-i) for i in range(4)]
+            values.extend([candidate("OPENING", score=85), candidate("BELOW75", score=74)])
+            result = e.live_low_alert(tx, self.prefix, values, 2, cutoff, cutoff, False)
+        self.assertEqual([row["ticker"] for row in result["candidates"]], ["NEW0"])
+        self.assertEqual(result["low_budget_remaining"], 0)
+        self.assertEqual(result["live_rejection_counts"], {
+            "unchanged_direction": 0, "below_live_score": 1, "already_reserved_or_alerted": 1,
+            "daily_limit": 2, "per_scan_limit": 1,
+        })
+
     def test_hourly_alert_independent_of_experimental_failure(self):
         next_time=OPEN+timedelta(minutes=42)
         raw=[]

@@ -7,7 +7,7 @@ a same-day premarket-confirmed candidate.
 """
 from collections import Counter
 from datetime import date, datetime, time
-from math import isfinite
+from math import ceil, isfinite
 from zoneinfo import ZoneInfo
 
 ET = ZoneInfo("America/New_York")
@@ -25,7 +25,7 @@ def _ema(closes, period):
     return values
 
 
-def prior_context(ticker, raw, day, benchmark_return=None):
+def prior_context(ticker, raw, day, benchmark_return=None, session=None):
     """Classify only complete, observed previous-session 5m IEX candles.
 
     The frozen as-of day is the upcoming session. Rows from as-of or
@@ -37,6 +37,8 @@ def prior_context(ticker, raw, day, benchmark_return=None):
     if not isinstance(raw, list) or not raw:
         return out | dict(reason="no_seed")
     asof = date.fromisoformat(day)
+    closing = time.fromisoformat(session["close"]) if session else time(16)
+    opening = time.fromisoformat(session["open"]) if session else time(9, 30)
     valid = {}
     try:
         for row in raw:
@@ -46,7 +48,7 @@ def prior_context(ticker, raw, day, benchmark_return=None):
             local = t.astimezone(ET)
             if local.date() >= asof:
                 raise ValueError("future_seed")
-            if not time(9, 30) <= local.time() < time(16, 0):
+            if not opening <= local.time() < closing:
                 continue
             vals = [row[k] for k in ("o", "h", "l", "c", "v", "n", "vw")]
             if not all(type(x) in (int, float) and isfinite(x) for x in vals):
@@ -65,14 +67,20 @@ def prior_context(ticker, raw, day, benchmark_return=None):
     bars = [valid[t] for t in sorted(valid)]
     times = sorted(valid)
     last_date = times[-1].astimezone(ET).date()
+    if session and last_date.isoformat() != session["date"]:
+        return out | dict(reason="unexpected_prior_session")
     if any(t.astimezone(ET).date() != last_date for t in times):
         return out | dict(reason="mixed_sessions")
     if (asof - last_date).days > 7:
         return out | dict(reason="old_session")
     out.update(prior_date=last_date.isoformat(), rth_bars=len(bars))
-    if len(bars) < MIN_RTH_BARS:
+    close_at = datetime.combine(last_date, closing, ET)
+    open_at = datetime.combine(last_date, opening, ET)
+    available = int((close_at-open_at).total_seconds()//300)
+    minimum = ceil(MIN_RTH_BARS*min(available,78)/78)
+    if len(bars) < minimum:
         return out | dict(reason="rth_bars_insufficient")
-    if times[-1].astimezone(ET).time() < time(15, 40):
+    if (close_at-times[-1]).total_seconds() > 20*60:
         return out | dict(reason="rth_last_bar_stale")
     if any((b - a).total_seconds() != 300 for a, b in zip(times[-12:-1], times[-11:])):
         return out | dict(reason="rth_recent_gaps")
@@ -95,7 +103,8 @@ def prior_context(ticker, raw, day, benchmark_return=None):
     if side == 0:
         return out | dict(reason="no_confirmed_prior_trend")
     last_hour_volume = sum(r["v"] for r in bars[-12:])
-    earlier_volume = sum(r["v"] for r in bars[-36:-12]) / 2
+    earlier = bars[-36:-12]
+    earlier_volume = sum(r["v"] for r in earlier) * 12 / len(earlier)
     high = max(r["h"] for r in bars)
     low = min(r["l"] for r in bars)
     range_position = (close - low) / (high - low) if high > low else .5
@@ -125,7 +134,8 @@ def research_report(seeds, day, universe):
     errors = seeds.get("errors", {}) if isinstance(seeds.get("errors", {}), dict) else {}
     # The market baseline can be used only when it came from a valid same-day
     # prior IEX session, not from a fabricated or missing SPY close.
-    benchmark = prior_context("SPY", raw_by_symbol.get("SPY", []), day)
+    session = seeds.get("session")
+    benchmark = prior_context("SPY", raw_by_symbol.get("SPY", []), day, session=session)
     benchmark_return = benchmark.get("prior_rth_return_pct") if benchmark.get("usable") else None
     benchmark_date = benchmark.get("prior_date")
     rows = []
@@ -135,7 +145,7 @@ def research_report(seeds, day, universe):
                           premarket_verified=False, entry_signal=False,
                           usable=False, selected=False, reason="seed_fetch_failed")
         else:
-            result = prior_context(ticker, raw_by_symbol.get(ticker, []), day, benchmark_return)
+            result = prior_context(ticker, raw_by_symbol.get(ticker, []), day, benchmark_return, session)
             if (benchmark_date is None or result.get("prior_date") != benchmark_date) and result.get("usable"):
                 result["selected_eligible"] = False
                 result["reason"] = "benchmark_session_unavailable"

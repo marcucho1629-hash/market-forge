@@ -24,8 +24,8 @@ def sample():
 
 
 class CoreTests(unittest.TestCase):
-    def test_universe_unique_150_and_free(self):
-        cfg=c.config();self.assertEqual(len(set(cfg['symbols'])),150);self.assertEqual(cfg['feed'],'iex')
+    def test_universe_unique_154_and_free(self):
+        cfg=c.config();self.assertEqual(len(set(cfg['symbols'])),154);self.assertEqual(cfg['feed'],'iex')
 
     def test_native_sparse_is_not_missing_and_no_imputation(self):
         seed,one,five=sample(); result=c.evaluate('AAPL',seed,one,five,START,CUTOFF,RECEIVED,c.config())
@@ -107,7 +107,7 @@ class RuntimeTests(unittest.TestCase):
         result=r.build_report(self.store,day,CUTOFF,self.cfg)
         aapl=next(x for x in result['rows'] if x['ticker']=='AAPL')
         self.assertEqual(aapl['quality'],'SPARSE_RECONCILED')
-        self.assertEqual(len(result['rows']),150)
+        self.assertEqual(len(result['rows']),154)
 
     def test_pagination_failure_not_empty_success(self):
         with patch.object(r,'api',return_value={'bars':{},'next_page_token':'same'}):
