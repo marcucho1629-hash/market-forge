@@ -183,6 +183,13 @@ class Integrated(unittest.TestCase):
             self.assertEqual(v21.monitor_worker(self.store, self.messages.append, nxt)["status"],
                              "already_monitored")
         with self.store.transaction() as tx:
+            receipts = tx.events("preview-decisions:" + DAY)
+        selected = {row["stage"]: item for row in receipts for item in row["candidates"]
+                    if item["decision"] == "selected"}
+        self.assertEqual(set(selected), {"weakness", "confirmed_flip"})
+        self.assertEqual(selected["confirmed_flip"]["ticker"], "ABC")
+        self.assertTrue(all(row["outbox_id"] is None for row in receipts))
+        with self.store.transaction() as tx:
             self.assertIn("ABC", tx.get("v21-preview:" + DAY + ":monitor:state"))
             self.assertEqual(tx.get("v21-direction:" + DAY + ":monitor:state"), {})
             self.assertEqual(tx.execute("SELECT COUNT(*) FROM mf_outbox").fetchone()[0], 0)

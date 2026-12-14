@@ -272,7 +272,7 @@ def analyze(now):
                           "No forced Top10 count, no simulated trades"])
 
 
-def preclose_worker(store, send, now):
+def preclose_worker(store, send, now, *, replay=False):
     session = schedule(now.astimezone(ET).date().isoformat())
     if not session.get("is_open"):
         return {"status":"market_closed"}
@@ -331,6 +331,12 @@ def preclose_worker(store, send, now):
             } for horizon in PRECLOSE_HORIZONS
         }
         tx.put(key,report)
+        if os.getenv("VERCEL_ENV") == "preview":
+            from .research_receipts import record
+            record(tx, "swing_preclose", day, utc(), cutoff,
+                   [dict(pick, decision="selected") for pick in report["picks"]],
+                   rejections=report["reason_counts"], quota={"per_horizon_side": MAX_PER_SIDE},
+                   feed="IEX", mode="replay" if replay else "live")
         tx.put(PREFIX+day+":last_error",{"status":"recovered_or_ok"})
         if send is not None:
             tx.enqueue(outbox,{"text":telegram(report),"expires_at":close.isoformat()})
@@ -468,7 +474,7 @@ def install(app,storage,send):
             if not session["is_open"]:
                 return {"status":"market_closed"}
             asof=dt(session["close"])-timedelta(minutes=5)
-        result=preclose_worker(storage(),None if preview else send,asof)
+        result=preclose_worker(storage(),None if preview else send,asof, replay=replay_day is not None)
         if replay_day is not None:
             result.update(replay=True, cutoff=asof.isoformat())
         print("SWING_PRECLOSE "+json.dumps(result,sort_keys=True),flush=True)

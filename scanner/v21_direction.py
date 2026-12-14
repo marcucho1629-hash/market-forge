@@ -345,6 +345,16 @@ def monitor_worker(store, send, now):
                     flips_sent=sum(e["kind"] == "CONFIRMED_FLIP" for e in outgoing),
                     suppressed=rejected, budgets_remaining=budgets,
                     daily_limit_blocked=daily_limit_blocked))
+        if preview:
+            from .research_receipts import record
+            blocked = {row["ticker"]: row["reason"] for row in daily_limit_blocked}
+            for kind in ("CONFIRMED_FLIP", "WEAKNESS"):
+                record(tx, kind.lower(), day, now, cutoff, [
+                    dict(event, decision="selected" if event in outgoing else blocked.get(event["ticker"], "scan_limit"),
+                         chase=rows[event["ticker"]].get("chase"),
+                         choppy=rows[event["ticker"]].get("choppy"))
+                    for event in proposals if event["kind"] == kind
+                ], rejections=rejected, quota={"remaining": budgets[kind], "per_scan": MAX_SCAN}, feed="IEX")
         if outgoing:
             key = prefix + "monitor:msg:" + bucket
             if not preview:

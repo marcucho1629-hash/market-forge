@@ -150,6 +150,13 @@ def opening_worker(store,send,now,opened,end,day,prefix,symbols,gather,observer=
                    source="IEX_5M",qualified=len(qualified),selected=fresh,
                    reasons=dict(Counter(r["reason"] for r in rows)),quality=len(rows),
                    telegram_queued=bool(fresh),mode="RESEARCH_WATCH"))
+            if os.getenv("VERCEL_ENV") == "preview":
+                from .research_receipts import record
+                record(tx, "opening_watch", day, now, end,
+                       [dict(row, decision="selected" if row in fresh else "not_selected") for row in rows],
+                       rejections=dict(Counter(row["reason"] for row in rows)),
+                       quota={"before": budget, "remaining": budget-len(fresh), "per_scan": MAX_OPEN_PER_SCAN},
+                       outbox_id=prefix+"early:open:msg:"+str(bucket) if fresh else None, feed="IEX")
             if fresh:
                 for p in fresh:sent[p["ticker"]]=dict(side=p["direction"],at=now.isoformat(),origin="OPEN")
                 tx.put(prefix+"early:sent",sent)

@@ -91,7 +91,8 @@ class ResearchStages(unittest.TestCase):
              e,"bounds",return_value=(wed_open,wed_open+timedelta(hours=6,minutes=30))),patch.object(
              e,"config",return_value={"symbols":list(shifted)}),patch.object(
              e,"fetch_universe",return_value=shifted),patch.object(
-             e,"utc",return_value=wed_now+timedelta(seconds=6)):
+             e,"utc",return_value=wed_now+timedelta(seconds=6)), patch.dict(
+             "os.environ", VERCEL_ENV="preview"):
             first=e.worker(self.db,wed_now)
             repeated=e.worker(self.db,wed_now+timedelta(minutes=1))
         self.assertEqual(first["status"],"recorded",first)
@@ -99,6 +100,10 @@ class ResearchStages(unittest.TestCase):
         with self.db.transaction() as tx:
             snap=tx.get(e.prefix_for("2026-11-18")+"MOMENTUM_0733")
             old=tx.get(e.PREFIX+"MOMENTUM_0733")
+            receipt, = tx.events("preview-decisions:2026-11-18")
+        self.assertEqual(receipt["stage"], "momentum_0733")
+        self.assertEqual(receipt["bar_cutoff"], wed_now.isoformat())
+        self.assertIsNone(receipt["outbox_id"])
         self.assertIsNotNone(snap)
         self.assertIsNone(old)
         self.assertEqual(snap["day"],"2026-11-18")

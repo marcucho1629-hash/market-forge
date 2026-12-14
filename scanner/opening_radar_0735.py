@@ -5,6 +5,7 @@ confirmation. Never use premarket or future bars. Remains isolated from the
 existing first-15m EARLY WATCH and from the DAY/Swing trading engine.
 """
 import json
+import os
 import uuid
 from collections import Counter
 from datetime import datetime,timedelta
@@ -125,6 +126,13 @@ def worker(store,send,now,opened,end,day,prefix,symbols,gather,observer=None):
                 "eligible":len(qualified),"new":len(fresh),"items":fresh,
                 "reasons":dict(Counter(r["reason"] for r in rows)),
                 "mode":"PRELIMINARY_WATCH","options_liquidity":"NOT_VERIFIED"})
+            if os.getenv("VERCEL_ENV") == "preview":
+                from .research_receipts import record
+                record(tx, "opening_radar", day, now, end,
+                       [dict(row, decision="selected" if row in fresh else "not_selected") for row in rows],
+                       rejections=dict(Counter(row["reason"] for row in rows)),
+                       quota={"remaining": max(0, MAX_SEND_PER_DAY-used-len(fresh)), "per_scan": MAX_SEND_PER_BUCKET},
+                       outbox_id=prefix+"early:radar:msg:"+str(bucket) if fresh else None, feed="IEX")
             tx.put(done,{"at":now.isoformat(),"count":len(qualified)})
             tx.put(leasekey,{})
         delivery=drain(store,send,prefix=prefix+"early:radar:msg:",now=now,limit=2)

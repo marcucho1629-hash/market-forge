@@ -78,6 +78,28 @@ class Preclose(unittest.TestCase):
                 with store.transaction() as tx:
                     self.assertIsNone(tx.get(s.PREFIX+day+":report"))
 
+    def test_preview_replay_receipt_keeps_cutoff_and_observation_separate(self):
+        day = "2026-11-30"
+        cutoff = datetime.fromisoformat(day).replace(hour=20, minute=55, tzinfo=timezone.utc)
+        observed = cutoff + timedelta(days=1)
+        result = dict(picks=[dict(ticker="NVDA", horizon="2-5", direction="BULLISH", price=100,
+                                 intelligence={"plan": {"target_1": 110}})],
+                      reason_counts={"fixture_rejected": 2},
+                      coverage={str(i): dict(daily=60, hourly=9) for i in range(50)})
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(tmp+"/preview.sqlite")
+            with patch.dict("os.environ", VERCEL_ENV="preview"), patch.object(
+                s, "history", return_value={}
+            ), patch.object(s, "rank", return_value=result), patch.object(s, "utc", return_value=observed):
+                self.assertEqual(s.preclose_worker(store, None, cutoff, replay=True)["status"], "recorded")
+                self.assertEqual(s.preclose_worker(store, None, cutoff, replay=True)["status"], "already_recorded")
+            with store.transaction() as tx:
+                row, = tx.events("preview-decisions:" + day)
+                self.assertEqual(tx.execute("SELECT count(*) FROM mf_outbox").fetchone(), (0,))
+            self.assertEqual((row["mode"], row["observed_at"], row["bar_cutoff"]),
+                             ("replay", observed.isoformat(), cutoff.isoformat()))
+            self.assertEqual(row["candidates"][0]["plan"]["target_1"], 110)
+
 def daily(symbol="NVDA",side=1,count=90,day=DAY):
     # Main trend with actual countertrend bars to keep RSI out of exhaustion.
     rows=[]

@@ -321,6 +321,14 @@ def worker(store,now,send=None):
             entry["live_candidates"]=live_picks
             entry["live_queued"]=bool(live_picks)
             tx.put(key,entry)
+            if os.getenv("VERCEL_ENV") == "preview":
+                from .research_receipts import record
+                selected = {row["ticker"] for row in live_picks}
+                record(tx, step.lower(), study_day, observed_at, cutoff,
+                       [dict(row, decision="selected" if row["ticker"] in selected else "not_selected")
+                        for row in result["rows"]], rejections=dict(rejects),
+                       quota={"before": budget, "remaining": budget-len(live_picks)} if live_enabled else None,
+                       outbox_id=LIVE_PREFIX+study_day+":"+step if live_picks else None, feed="IEX")
     if live_picks:
         delivery=drain(store,send,prefix=LIVE_PREFIX+study_day+":"+step,
                        now=observed_at,limit=1)
@@ -446,6 +454,15 @@ def extra_momentum(store, now, send=None):
                         input_frame="1Min",valid_symbols=len(complete),feed="SIP" if pre else "IEX",
                         states=dict(Counter(r["state"] for r in rows)),rows=rows,
                         live_candidates=picks,telegram_sent=False,orders=0))
+        if os.getenv("VERCEL_ENV") == "preview":
+            from .research_receipts import record
+            selected = {row["ticker"] for row in picks}
+            record(tx, stage.lower(), day, observed, cutoff,
+                   [dict(row, decision="selected" if row["ticker"] in selected else "not_selected") for row in rows],
+                   rejections=dict(Counter(row.get("reason", "unclassified") for row in rows
+                                           if row["ticker"] not in selected)),
+                   quota={"per_side": 2}, outbox_id=key+":msg" if picks else None,
+                   feed="SIP" if pre else "IEX")
     delivery=drain(store,send,prefix=key+":msg",now=observed,limit=1) if picks else []
     with store.transaction() as tx:
         record=tx.get(key)
