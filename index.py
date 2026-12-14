@@ -79,19 +79,8 @@ def storage():
 
 
 def authorized(authorization: str | None=Depends(APIKeyHeader(name="Authorization", auto_error=False))):
-    secret = os.getenv('CRON_SECRET')
-    matches = bool(secret) and hmac.compare_digest(authorization or '', 'Bearer ' + secret)
-    if os.getenv('VERCEL_ENV') == 'preview':
-        binding = 'missing' if secret is None else 'present' if secret else 'empty'
-        if not authorization:
-            header = 'absent'
-        elif authorization.startswith('Bearer ') and authorization[7:].strip():
-            header = 'bearer_present'
-        else:
-            header = 'malformed'
-        comparison = 'not_attempted' if not secret else 'match' if matches else 'mismatch'
-        log.warning('preview_auth binding=%s header=%s comparison=%s', binding, header, comparison)
-    if not matches:
+    secret=os.getenv('CRON_SECRET','')
+    if not secret or not hmac.compare_digest(authorization or '', 'Bearer '+secret):
         raise HTTPException(401,'Unauthorized')
 
 
