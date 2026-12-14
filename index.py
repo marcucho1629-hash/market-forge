@@ -740,3 +740,6 @@ install_technical_shadow(app, storage)
 
 from scanner.catalyst_watch import install as install_catalyst_watch
 install_catalyst_watch(app, storage, send_telegram)
+
+from scanner.research_briefing import install as install_research_briefing
+install_research_briefing(app, storage)
