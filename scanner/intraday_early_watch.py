@@ -6,6 +6,7 @@ is necessarily provisional; every alert declares its completed-bar cutoff.
 """
 import json
 import math
+import os
 import uuid
 from collections import Counter
 from datetime import datetime,timedelta
@@ -171,6 +172,35 @@ def opening_worker(store,send,now,opened,end,day,prefix,symbols,gather,observer=
             tx.put(prefix+"early:open:error",dict(at=now.isoformat(),error="provider_or_logic_failure"))
         return dict(status="early_open_error")
 
+def record_preview_low_decision(tx, prefix, bucket, now, end, *, status,
+                                decisions=(), remaining=None, rejections=None,
+                                outbox_id=None):
+    if os.getenv("VERCEL_ENV") != "preview":
+        return
+    decision_id = prefix + "research:low-decision:v1:" + str(bucket)
+    tx.event(decision_id, "preview-low-decisions:" + prefix.split(":")[1], {
+        "schema_version": 1,
+        "decision_id": decision_id,
+        "observed_at": now.isoformat(),
+        "bar_cutoff": end.isoformat(),
+        "status": status,
+        "remaining": remaining,
+        "rejections": rejections,
+        "candidates": [
+            {
+                **{key: candidate.get(key) for key in (
+                    "ticker", "direction", "price", "score", "chase", "choppy", "late_chase"
+                )},
+                "decision": decision,
+                "outbox_id": outbox_id if decision == "selected" else None,
+            }
+            for decision, group in decisions for candidate in group
+        ],
+        "outbox_id": outbox_id,
+        "destination_policy": dict.fromkeys(("private", "subscriber"), "preview_disabled"),
+    })
+
+
 def live_low_alert(tx,prefix,selected,bucket,now,end,should_send):
     """Transactional, at-most-once, first-discovery LOW notification only.
 
@@ -186,6 +216,7 @@ def live_low_alert(tx,prefix,selected,bucket,now,end,should_send):
     # the baseline. Every subsequent completed 5m bar can surface a fresh LOW.
     v21=now.astimezone(DENVER).date().isoformat()>="2026-11-23"
     if not previous or (should_send and not v21):
+        record_preview_low_decision(tx, prefix, bucket, now, end, status="baseline")
         return dict(new=0,queued=False,baseline=True)
     prev=previous.get("by_ticker",{})
     qualified=[p for p in selected if p["ticker"] in current]
@@ -223,5 +254,18 @@ def live_low_alert(tx,prefix,selected,bucket,now,end,should_send):
                        candidates=[dict(ticker=p["ticker"],direction=p["direction"],score=p["score"])
                                    for p in fresh]))
     tx.put(prefix+"early:live:history",events[-40:])
+    if os.getenv("VERCEL_ENV") == "preview":
+        record_preview_low_decision(
+            tx, prefix, bucket, now, end,
+            status="evaluated",
+            decisions=(
+                ("selected", fresh),
+                ("daily_limit", blocked),
+                ("per_scan_limit", eligible[MAX_LIVE_PER_SCAN:]),
+                ("already_reserved_or_alerted", [p for p in observed if p not in eligible]),
+            ),
+            remaining=budget-len(fresh), rejections=rejections,
+            outbox_id=prefix+"early:live:msg:"+str(bucket) if fresh else None,
+        )
     return dict(new=len(fresh),queued=bool(fresh),baseline=False,candidates=candidates,
                 low_budget_remaining=budget-len(fresh),low_daily_limit_blocked=len(blocked),live_rejection_counts=rejections)

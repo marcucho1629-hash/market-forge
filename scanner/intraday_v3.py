@@ -502,6 +502,12 @@ def install(app,storage,send):
         early_outputs=(result.get("delivery",[]) if result.get("status")=="early_open_scanned"
                        else result.get("early_delivery",[]))
         safe["early_delivery_states"]=[x.get("status") for x in early_outputs]
+        if os.getenv("VERCEL_ENV") == "preview" and result.get("status") == "scanned":
+            cutoff = datetime.fromisoformat(result["asof"])
+            bucket = int(cutoff.timestamp()) // 300
+            safe["decision_id"] = (
+                f"{PREFIX}{cutoff.astimezone(DENVER).date()}:research:low-decision:v1:{bucket}"
+            )
         # Research-only Nov12 capture receipt. Never log tickers, scores, webhook key.
         if result.get("v32_capture") is not None:
             safe["v32_capture"]=result["v32_capture"]

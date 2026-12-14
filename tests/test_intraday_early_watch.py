@@ -151,6 +151,40 @@ class NewLow(unittest.TestCase):
             "daily_limit": 2, "per_scan_limit": 1,
         })
 
+    def test_preview_low_receipt_is_immutable_and_correlates_to_outbox(self):
+        from scanner.telegram_delivery import deliver
+        from scanner.store import drain
+
+        cutoff = OPEN + timedelta(minutes=45)
+        session = "preview-low-decisions:" + DAY
+        with self.store.transaction() as tx:
+            tx.put(self.prefix+"early:low_previous", {"by_ticker": {}})
+            with patch.dict("os.environ", VERCEL_ENV="preview"):
+                e.live_low_alert(tx, self.prefix, [candidate("NVDA")], 2, cutoff, cutoff, False)
+                e.live_low_alert(tx, self.prefix, [candidate("NVDA")], 2, cutoff, cutoff, False)
+            with patch.dict("os.environ", VERCEL_ENV="production"):
+                e.live_low_alert(tx, self.prefix, [], 3, cutoff, cutoff, False)
+            records = tx.events(session)
+            self.assertEqual(len(records), 1)
+            receipt = records[0]
+            self.assertEqual(receipt["bar_cutoff"], cutoff.isoformat())
+            self.assertEqual(receipt["remaining"], 29)
+            self.assertEqual(receipt["destination_policy"],
+                             {"private": "preview_disabled", "subscriber": "preview_disabled"})
+            selected = receipt["candidates"][0]
+            self.assertEqual((selected["ticker"], selected["decision"]), ("NVDA", "selected"))
+            self.assertEqual(selected["price"], candidate("NVDA")["price"])
+            self.assertEqual(selected["outbox_id"], self.prefix+"early:live:msg:2")
+            self.assertIsNone(tx.get("telegram:delivery:"+selected["outbox_id"]))
+        with patch.dict("os.environ", VERCEL_ENV="preview"):
+            drain(self.store, deliver, prefix=selected["outbox_id"], now=cutoff)
+        with self.store.transaction() as tx:
+            delivery = tx.get("telegram:delivery:"+selected["outbox_id"])
+            self.assertEqual(delivery, {
+                "private": {"status": "preview_disabled"},
+                "subscriber": {"status": "preview_disabled"},
+            })
+
     def test_hourly_alert_independent_of_experimental_failure(self):
         next_time=OPEN+timedelta(minutes=42)
         raw=[]
