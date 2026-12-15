@@ -38,6 +38,8 @@ MAX_DETAILS=40
 LIVE_START="2026-11-18"
 LIVE_PREFIX="early-direction-live:"
 MAX_LIVE_DAILY=10
+PREVIEW_STAGE_BUDGET = {"MOMENTUM_0733": 10, "POSSIBLE_FLIP_0735": 2,
+                        "CONFIRM_0740": 2, "EARLY_150_0745": 3}
 LIVE_PER_STAGE={"POSSIBLE_FLIP_0735":2,
                 "CONFIRM_0740":2,"EARLY_150_0745":3}
 
@@ -298,7 +300,11 @@ def worker(store,now,send=None):
         if tx.get(key) is None:
             if live_enabled:
                 prev=tx.get(LIVE_PREFIX+study_day+":sent",{})
-                budget=max(0,MAX_LIVE_DAILY-len(prev))
+                if os.getenv("VERCEL_ENV") == "preview":
+                    # Reserve each stage independently while retaining cross-stage deduplication.
+                    budget = PREVIEW_STAGE_BUDGET[step]
+                else:
+                    budget = max(0, MAX_LIVE_DAILY-len(prev))
                 picks=direction_candidates(step,result["rows"],prior_early_directions(tx,study_day))[:budget]
                 if picks:
                     msg=direction_message(step,picks,observed_at,cutoff)

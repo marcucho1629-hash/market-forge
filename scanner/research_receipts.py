@@ -4,7 +4,7 @@ import os
 import re
 
 FIELDS = ("ticker", "direction", "price", "score", "chase", "choppy", "late_chase",
-          "horizon", "reason", "state", "kind", "decision", "original")
+          "horizon", "reason", "state", "kind", "decision", "original", "quota_class")
 LEVELS = ("entry_trigger", "target_1", "target_2", "invalidation",
           "target_1_move_pct", "target_1_reward_to_risk")
 LABEL = re.compile(r"[A-Za-z0-9_. :/+\-]{1,64}")

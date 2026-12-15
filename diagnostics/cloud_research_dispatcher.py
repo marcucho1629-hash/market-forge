@@ -18,13 +18,14 @@ from scanner.research_briefing import DATABASE, ROLE, PREVIEW_ENDPOINT
 ORIGIN = re.compile(r"https://market-forge-[a-z0-9]+-market-forge-ai\.vercel\.app")
 INTRADAY = "/scanner/intraday-v3/worker"
 DIRECTION = "/scanner/v21/monitor-worker"
+WEAKNESS_SHADOW = "/scanner/v22/weakness-3m-shadow/worker"
 SWING = "/scanner/swing-preclose/worker"
 EARLY = "/scanner/early-schedule-shadow/worker"
 STATUS = re.compile(r"[a-z0-9_]{1,64}")
 ALERT_STAGES = (3, 5, 10, 15)
 
 
-def agenda(session):
+def agenda(session, *, paired_weakness=False):
     opened = datetime.fromisoformat(session["open"])
     closed = datetime.fromisoformat(session["close"])
     jobs = [(opened+timedelta(minutes=m, seconds=12), EARLY) for m in ALERT_STAGES]
@@ -32,6 +33,9 @@ def agenda(session):
              for m in range(7, int((closed-opened).total_seconds()/60), 5)]
     jobs += [(opened+timedelta(minutes=m, seconds=16), DIRECTION)
              for m in range(34, int((closed-opened).total_seconds()/60), 5)]
+    if paired_weakness:
+        jobs += [(opened+timedelta(minutes=m, seconds=20), WEAKNESS_SHADOW)
+                 for m in range(18, int((closed-opened).total_seconds()/60), 3)]
     jobs.append((closed-timedelta(minutes=5)+timedelta(seconds=12), SWING))
     return sorted(jobs), closed
 
@@ -113,7 +117,7 @@ class Preview:
             raise ValueError("runtime_preflight_failed")
 
     def dispatch(self, path):
-        if path not in {INTRADAY, DIRECTION, SWING, EARLY}:
+        if path not in {INTRADAY, DIRECTION, SWING, EARLY, WEAKNESS_SHADOW}:
             raise ValueError("route_not_allowed")
         response, record = self.get(path, self.worker)
         status = record.get("status")
@@ -162,6 +166,7 @@ def main(argv=None):
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--activate", action="store_true")
     mode.add_argument("--report", action="store_true")
+    parser.add_argument("--paired-weakness", action="store_true")
     args = parser.parse_args(argv)
     if args.report:
         if not all((args.deployment, args.revision, args.journal)) or not args.journal.is_file():
@@ -173,7 +178,7 @@ def main(argv=None):
     if not session.get("is_open"):
         print("No exchange session.")
         return 0
-    jobs, closed = agenda(session)
+    jobs, closed = agenda(session, paired_weakness=args.paired_weakness)
     if not args.activate:
         print(json.dumps([{"at": at.isoformat(), "path": path} for at, path in jobs], indent=2))
         return 0

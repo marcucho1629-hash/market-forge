@@ -1,7 +1,7 @@
 """V2.2 three-minute EARLY WEAKNESS shadow. Research only; never Telegram or orders.
 
 This detector is independent of the five-minute confirmed Flip delivery gate.
-Only tracks directions with a verified Telegram-SENT outbox entry. It consumes
+Production tracks verified sent directions. Preview uses isolated V21 LOW seeds. It consumes
 three completely finished, contiguous Alpaca IEX 1Min bars, never premarket
 bars, never unobserved prices and never future data.
 """
@@ -14,7 +14,7 @@ from fastapi import HTTPException, Request
 from .free_iex import DENVER, bounds, calendar, utc
 from .preopen.core import stamp, validate
 from .preopen.runtime import fetch
-from .v21_direction import sent_directions
+from .v21_direction import preview_directions, sent_directions
 
 PREFIX = "v22-weakness-3m:"
 BEGIN = "2026-11-24"
@@ -77,15 +77,23 @@ def worker(store, now):
     with store.transaction() as tx:
         if tx.get(key):
             return dict(status="already_captured", orders=0)
-        delivered = sent_directions(tx, day)
+        preview = os.getenv("VERCEL_ENV") == "preview"
+        delivered = (preview_directions(tx, day, cutoff) if preview else sent_directions(tx, day))
         latest = {}
+        if preview:
+            # Retain V21's established symbols after the bounded LOW journal rolls over.
+            for ticker, entry in tx.get("v21-preview:" + day + ":monitor:state", {}).items():
+                if datetime.fromisoformat(entry["at"]) <= cutoff:
+                    latest[ticker] = dict(entry, ticker=ticker)
         for e in delivered:
-            if datetime.fromisoformat(e["at"]) <= cutoff:
+            old = latest.get(e["ticker"])
+            when = datetime.fromisoformat(e["at"])
+            if when <= cutoff and (not old or when >= datetime.fromisoformat(old["at"])):
                 latest[e["ticker"]] = e
-        monitored = sorted(latest)[:MAX_TRACKED]
+        monitored = sorted(latest) if preview else sorted(latest)[:MAX_TRACKED]
     if not monitored:
         record = dict(at=now.isoformat(),cutoff=cutoff.isoformat(),
-                      status="no_verified_sent_signals",rows=[],
+                      status="no_preview_low_seeds" if preview else "no_verified_sent_signals",rows=[],
                       telegram=False,orders=0)
         with store.transaction() as tx:
             if not tx.get(key): tx.put(key,record)

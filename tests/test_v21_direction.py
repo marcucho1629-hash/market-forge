@@ -194,6 +194,27 @@ class Integrated(unittest.TestCase):
             self.assertEqual(tx.get("v21-direction:" + DAY + ":monitor:state"), {})
             self.assertEqual(tx.execute("SELECT COUNT(*) FROM mf_outbox").fetchone()[0], 0)
 
+    def test_preview_critical_weakness_survives_routine_budget_once(self):
+        cutoff = MON.replace(minute=0)
+        prefix = "v21-preview:" + DAY + ":"
+        snapshot = snap(MON, cutoff)
+        snapshot["rows"][0].update(score=90, chase="LOW", late_chase=False)
+        with self.store.transaction() as tx:
+            tx.put("intraday-v3:" + DAY + ":latest", snapshot)
+            tx.put("intraday-v3:" + DAY + ":early:live:history", [
+                {"at": cutoff.isoformat(), "asof": cutoff.isoformat(),
+                 "candidates": [{"ticker": "ABC", "direction": "BULLISH"}]}])
+            tx.put(prefix + "monitor:notices", [
+                {"items": [{"kind": "WEAKNESS"} for _ in range(v21.MAX_WEAKNESS_DAILY)]}])
+        with patch.dict("os.environ", VERCEL_ENV="preview"):
+            result = v21.monitor_worker(self.store, self.messages.append, MON)
+            self.assertEqual(result["weakness"], 1)
+            self.assertEqual(result["budgets_remaining"]["WEAKNESS"], 0)
+            self.assertEqual(result["budgets_remaining"]["CRITICAL_WEAKNESS"], 7)
+            self.assertEqual(v21.monitor_worker(self.store, self.messages.append, MON)["status"],
+                             "already_monitored")
+        self.assertEqual(self.messages, [])
+
     def test_unsent_live_signal_never_enters_flip_tracking(self):
         self.seed_early(False)
         cutoff=datetime(2026,11,23,15,0,tzinfo=timezone.utc)

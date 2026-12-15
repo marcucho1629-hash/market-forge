@@ -19,6 +19,8 @@ QUALIFIED_0740 = {"EARLY_MOMENTUM_WATCH", "EARLY_FLIP_WATCH"}
 MAX_WEAKNESS_DAILY = 60   # Noncritical one-bar warnings cannot exhaust Flip capacity.
 MAX_CONFIRMED_FLIP_DAILY = 40  # Independent of WEAKNESS; each sent ticker flips at most once.
 MAX_SCAN = 4
+PREVIEW_CRITICAL_WEAKNESS_RESERVE = 8
+PREVIEW_CRITICAL_WEAKNESS_SCORE = 85
 
 
 def active(now):
@@ -301,8 +303,12 @@ def monitor_worker(store, send, now):
                         for record in notices)
         used_flip = sum(sum(item["kind"] == "CONFIRMED_FLIP" for item in record["items"])
                         for record in notices)
-        budgets = {"WEAKNESS": max(0, MAX_WEAKNESS_DAILY - used_weak),
+        used_critical = sum(item.get("quota_class") == "CRITICAL_WEAKNESS"
+                            for notice in notices for item in notice["items"]) if preview else 0
+        budgets = {"WEAKNESS": max(0, MAX_WEAKNESS_DAILY - (used_weak - used_critical)),
                    "CONFIRMED_FLIP": max(0, MAX_CONFIRMED_FLIP_DAILY - used_flip)}
+        if preview:
+            budgets["CRITICAL_WEAKNESS"] = max(0, PREVIEW_CRITICAL_WEAKNESS_RESERVE-used_critical)
         proposals = []
         for ticker in sorted(state):
             entry, kind = step_direction(state[ticker], rows.get(ticker), cutoff)
@@ -311,17 +317,29 @@ def monitor_worker(store, send, now):
                 proposals.append(dict(ticker=ticker, kind=kind,
                     original=entry["side"], current=row["direction"],
                     price=row.get("price"), score=row.get("score")))
+                if (preview and kind == "WEAKNESS" and row.get("chase") == "LOW"
+                        and not row.get("late_chase")
+                        and isinstance(row.get("score"), (int, float))
+                        and row["score"] >= PREVIEW_CRITICAL_WEAKNESS_SCORE):
+                    proposals[-1]["quota_class"] = "CRITICAL_WEAKNESS"
             state[ticker] = entry
         # High-severity confirmed reversals have first claim on the per-scan
         # throughput, even if the ticker sorts after many one-bar weaknesses.
-        proposals.sort(key=lambda event:(event["kind"] != "CONFIRMED_FLIP", event["ticker"]))
+        proposals.sort(key=lambda event: (
+            event["kind"] != "CONFIRMED_FLIP",
+            preview and event.get("quota_class") != "CRITICAL_WEAKNESS",
+            event["ticker"],
+        ))
         outgoing = []
         daily_limit_blocked = []
         rejected = {"weakness_budget": 0, "flip_budget": 0, "scan_limit": 0}
         for event in proposals:
             kind = event["kind"]
-            if budgets[kind] <= 0:
-                reason = "flip_budget" if kind == "CONFIRMED_FLIP" else "weakness_budget"
+            quota_class = event.get("quota_class", kind)
+            if budgets[quota_class] <= 0:
+                reason = {"CONFIRMED_FLIP": "flip_budget", "WEAKNESS": "weakness_budget",
+                          "CRITICAL_WEAKNESS": "critical_weakness_budget"}[quota_class]
+                rejected.setdefault(reason, 0)
                 rejected[reason] += 1
                 daily_limit_blocked.append(dict(
                     ticker=event["ticker"], direction=event["current"], kind=kind,
@@ -331,7 +349,7 @@ def monitor_worker(store, send, now):
             if len(outgoing) >= MAX_SCAN:
                 rejected["scan_limit"] += 1
                 continue
-            budgets[kind] -= 1
+            budgets[quota_class] -= 1
             outgoing.append(event)
             entry = state[event["ticker"]]
             entry["warned"] = True
@@ -354,7 +372,9 @@ def monitor_worker(store, send, now):
                          chase=rows[event["ticker"]].get("chase"),
                          choppy=rows[event["ticker"]].get("choppy"))
                     for event in proposals if event["kind"] == kind
-                ], rejections=rejected, quota={"remaining": budgets[kind], "per_scan": MAX_SCAN}, feed="IEX")
+                ], rejections=rejected, quota={"remaining": budgets[kind], "per_scan": MAX_SCAN,
+                                       **({"critical_remaining": budgets["CRITICAL_WEAKNESS"]}
+                                          if kind == "WEAKNESS" else {})}, feed="IEX")
         if outgoing:
             key = prefix + "monitor:msg:" + bucket
             if not preview:
