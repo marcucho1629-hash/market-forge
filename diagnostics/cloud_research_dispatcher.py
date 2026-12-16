@@ -35,7 +35,7 @@ def agenda(session, *, paired_weakness=False):
              for m in range(34, int((closed-opened).total_seconds()/60), 5)]
     if paired_weakness:
         jobs += [(opened+timedelta(minutes=m, seconds=20), WEAKNESS_SHADOW)
-                 for m in range(18, int((closed-opened).total_seconds()/60), 3)]
+                 for m in range(30, int((closed-opened).total_seconds()/60), 15)]
     jobs.append((closed-timedelta(minutes=5)+timedelta(seconds=12), SWING))
     return sorted(jobs), closed
 
@@ -166,7 +166,8 @@ def main(argv=None):
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--activate", action="store_true")
     mode.add_argument("--report", action="store_true")
-    parser.add_argument("--paired-weakness", action="store_true")
+    parser.add_argument("--paired-weakness", action="store_true",
+                        help="Add Weakness every 15 minutes from open +30m20s (178 total on a full day).")
     args = parser.parse_args(argv)
     if args.report:
         if not all((args.deployment, args.revision, args.journal)) or not args.journal.is_file():
