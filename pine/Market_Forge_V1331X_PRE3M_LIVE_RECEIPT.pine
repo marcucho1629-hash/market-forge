@@ -1,0 +1,1984 @@
+//@version=6
+indicator("Market Forge V13.31X PRE 3m LIVE RECEIPT 1", overlay=false, dynamic_requests=true)
+// Confirmed source bars only. Receipt/comparison, NOT entry alerts or orders.
+// 1m BATS:SPY standard candles, extended hours. One alert per bank.
+// FIX2 calculation retained; one bank sends only newly observed rows per pulse.
+int bank = input.int(1,"Bank",minval=1,maxval=16)
+string key = input.string("","Dedicated chart3m webhook key (32+ alphanumeric characters)")
+bool hostOK = chart.is_standard and timeframe.isminutes and timeframe.multiplier == 1 and syminfo.session == session.extended and syminfo.prefix == "BATS" and syminfo.ticker == "SPY"
+
+f_confirmed() =>
+    ema9 = ta.ema(close, 9)
+    ema21 = ta.ema(close, 21)
+    vwap = ta.vwap(hlc3)
+    rsi = ta.rsi(close, 14)
+
+    atr14 = ta.atr(14)
+    volAvg20 = ta.sma(volume, 20)
+
+    bodySize = math.abs(close - open)
+    bodyAvg20 = ta.sma(bodySize, 20)
+
+
+    //====================================================
+    // TREND ENGINE
+    //====================================================
+    spread = math.abs(ema9 - ema21)
+
+    normalMinSpread = close * 0.00035
+    momentumMinSpread = close * 0.00020
+
+    emaBullSlope = ema9 > ema9[1] and ema21 >= ema21[1]
+    emaBearSlope = ema9 < ema9[1] and ema21 <= ema21[1]
+
+    bullTrend = (
+        ema9 > ema21 and
+        close > ema21 and
+        close > vwap and
+        spread > normalMinSpread and
+        emaBullSlope
+    )
+
+    bearTrend = (
+        ema9 < ema21 and
+        close < ema21 and
+        close < vwap and
+        spread > normalMinSpread and
+        emaBearSlope
+    )
+
+    //====================================================
+    // STRONG DIRECTION CONTEXT
+    //====================================================
+    strongBearContext = (
+        ema9 < ema21 and
+        ema9 < ema9[2] and
+        ema21 <= ema21[2] and
+        close < ema21 and
+        close < vwap and
+        rsi < 48
+    )
+
+    strongBullContext = (
+        ema9 > ema21 and
+        ema9 > ema9[2] and
+        ema21 >= ema21[2] and
+        close > ema21 and
+        close > vwap and
+        rsi > 52
+    )
+
+    //====================================================
+    // CHOP FILTER
+    //====================================================
+    nearVWAP = math.abs(close - vwap) < atr14 * 0.22
+    emaCompressed = spread < close * 0.00025
+    flatEMA = math.abs(ema9 - ema9[3]) < atr14 * 0.18
+
+    baseChopZone = emaCompressed and nearVWAP and flatEMA
+
+    vwapCrossNow = ta.cross(close, vwap)
+    emaCrossNow = ta.cross(ema9, ema21)
+    rsi50CrossNow = ta.cross(rsi, 50)
+
+    vwapCrossCount5 = (
+        (vwapCrossNow ? 1 : 0) +
+        (vwapCrossNow[1] ? 1 : 0) +
+        (vwapCrossNow[2] ? 1 : 0) +
+        (vwapCrossNow[3] ? 1 : 0) +
+        (vwapCrossNow[4] ? 1 : 0)
+    )
+
+    emaCrossCount6 = (
+        (emaCrossNow ? 1 : 0) +
+        (emaCrossNow[1] ? 1 : 0) +
+        (emaCrossNow[2] ? 1 : 0) +
+        (emaCrossNow[3] ? 1 : 0) +
+        (emaCrossNow[4] ? 1 : 0) +
+        (emaCrossNow[5] ? 1 : 0)
+    )
+
+    rsiCrossCount6 = (
+        (rsi50CrossNow ? 1 : 0) +
+        (rsi50CrossNow[1] ? 1 : 0) +
+        (rsi50CrossNow[2] ? 1 : 0) +
+        (rsi50CrossNow[3] ? 1 : 0) +
+        (rsi50CrossNow[4] ? 1 : 0) +
+        (rsi50CrossNow[5] ? 1 : 0)
+    )
+
+    range6 = ta.highest(high, 6) - ta.lowest(low, 6)
+    netMove6 = math.abs(close - close[5])
+
+    lowEfficiency6 = (
+        range6 > 0 and
+        netMove6 / range6 < 0.34
+    )
+
+    whipsawZone = (
+        lowEfficiency6 and
+        spread < atr14 * 0.45 and
+        math.abs(close - vwap) < atr14 * 0.55 and
+        (vwapCrossCount5 >= 2 or emaCrossCount6 >= 1)
+    )
+
+    range8 = ta.highest(high, 8) - ta.lowest(low, 8)
+
+    rangeCompression8 = range8 < atr14 * 2.20
+    weakDirectionalTravel8 = math.abs(close - close[7]) < atr14 * 0.80
+
+    softChopZone = (
+        rangeCompression8 and
+        weakDirectionalTravel8 and
+        spread < atr14 * 0.52 and
+        math.abs(close - vwap) < atr14 * 0.70
+    )
+
+    pathMove8 = (
+        math.abs(close - close[1]) +
+        math.abs(close[1] - close[2]) +
+        math.abs(close[2] - close[3]) +
+        math.abs(close[3] - close[4]) +
+        math.abs(close[4] - close[5]) +
+        math.abs(close[5] - close[6]) +
+        math.abs(close[6] - close[7])
+    )
+
+    directionalTravel8 = math.abs(close - close[7])
+    directionEfficiency8 = pathMove8 > 0 ? directionalTravel8 / pathMove8 : 0.0
+
+    rotationChopZone = (
+        directionEfficiency8 < 0.30 and
+        range8 < atr14 * 3.10 and
+        spread < atr14 * 0.62 and
+        math.abs(close - vwap) < atr14 * 0.95
+    )
+
+    //====================================================
+    // CHOPPY LOCK
+    //====================================================
+    rsiNeutralZone = rsi >= 42 and rsi <= 58
+
+    choppyLock = (
+        rsiNeutralZone and
+        (
+            (vwapCrossCount5 >= 2 and lowEfficiency6) or
+            (rsiCrossCount6 >= 2 and spread < atr14 * 0.55) or
+            (emaCrossCount6 >= 1 and math.abs(close - vwap) < atr14 * 0.60)
+        )
+    )
+
+    chopZone = (
+        baseChopZone or
+        whipsawZone or
+        softChopZone or
+        rotationChopZone or
+        choppyLock
+    )
+
+    //====================================================
+    // VOLUME / MOMENTUM
+    //====================================================
+    volumeSurge = not na(volAvg20) and volume > volAvg20 * 1.55
+    strongVolumeSurge = not na(volAvg20) and volume > volAvg20 * 1.90
+    moderateVolume = not na(volAvg20) and volume > volAvg20 * 1.15
+    continuationVolume = not na(volAvg20) and volume > volAvg20 * 1.25
+
+    largeBullCandle = close > open and not na(bodyAvg20) and bodySize > bodyAvg20 * 1.20
+    largeBearCandle = close < open and not na(bodyAvg20) and bodySize > bodyAvg20 * 1.20
+
+    mediumBullCandle = close > open and not na(bodyAvg20) and bodySize > bodyAvg20
+    mediumBearCandle = close < open and not na(bodyAvg20) and bodySize > bodyAvg20 * 0.85
+
+    veryLargeBull = close > open and bodySize > atr14 * 0.65
+    veryLargeBear = close < open and bodySize > atr14 * 0.65
+
+    bullAcceleration = (
+        close > high[1] and
+        close > vwap and
+        ema9 > ema21 and
+        ema9 > ema9[1]
+    )
+
+    bearAcceleration = (
+        close < low[1] and
+        close < vwap and
+        ema9 < ema21 and
+        ema9 < ema9[1]
+    )
+
+    //====================================================
+    // STATE
+    //====================================================
+    var int state = 0
+
+    var int prepBar = na
+    var int entryBar = na
+    var int exitBar = na
+    var int peakBar = na
+    var int troughBar = na
+
+    var float entryPrice = na
+    var float peakPrice = na
+    var float troughPrice = na
+
+    var bool momentumTrade = false
+
+    var int lastExitDirection = 0
+    var int lastExitDirectionBar = na
+
+    var int lastCtnUpBar = na
+    var int lastCtnDownBar = na
+
+    var bool bearShockRecoveryLock = false
+    var bool bullShockRecoveryLock = false
+
+    var int bearShockBar = na
+    var int bullShockBar = na
+
+    var int lastCrashDisplayBar = na
+    var int lastExitDisplayBar = na
+
+    var int lastMCBar = na
+    var int lastMPBar = na
+
+    //====================================================
+    // DAILY RESET
+    //====================================================
+    newDay = ta.change(time("D")) != 0
+    var int barsFromDayStart = 0
+
+    if newDay
+        state := 0
+
+        prepBar := na
+        entryBar := na
+        exitBar := na
+        peakBar := na
+        troughBar := na
+
+        entryPrice := na
+        peakPrice := na
+        troughPrice := na
+
+        momentumTrade := false
+
+        lastExitDirection := 0
+        lastExitDirectionBar := na
+
+        lastCtnUpBar := na
+        lastCtnDownBar := na
+
+        bearShockRecoveryLock := false
+        bullShockRecoveryLock := false
+
+        bearShockBar := na
+        bullShockBar := na
+
+        lastCrashDisplayBar := na
+        lastExitDisplayBar := na
+
+        lastMCBar := na
+        lastMPBar := na
+
+        barsFromDayStart := 0
+    else
+        barsFromDayStart += 1
+
+    //====================================================
+    // LOCK / COOLDOWN
+    //====================================================
+    sameLegLockBars = 8
+    cooldownBars = 4
+    prepExpireBars = 5
+
+    normalMinHold = 2
+    momentumMinHold = 3
+
+    sameBullLegLocked = (
+        lastExitDirection == 1 and
+        not na(lastExitDirectionBar) and
+        bar_index - lastExitDirectionBar <= sameLegLockBars and
+        ema9 > ema21 and
+        close > ema21
+    )
+
+    sameBearLegLocked = (
+        lastExitDirection == -1 and
+        not na(lastExitDirectionBar) and
+        bar_index - lastExitDirectionBar <= sameLegLockBars and
+        ema9 < ema21 and
+        close < ema21
+    )
+
+    cooldownOK = na(exitBar) or bar_index - exitBar > cooldownBars
+
+    //====================================================
+    // REBREAK OVERRIDE
+    //====================================================
+    recentHigh3 = ta.highest(high[1], 3)
+    recentLow3 = ta.lowest(low[1], 3)
+
+    recentBullExit = (
+        lastExitDirection == 1 and
+        not na(lastExitDirectionBar) and
+        bar_index - lastExitDirectionBar >= 1 and
+        bar_index - lastExitDirectionBar <= sameLegLockBars
+    )
+
+    recentBearExit = (
+        lastExitDirection == -1 and
+        not na(lastExitDirectionBar) and
+        bar_index - lastExitDirectionBar >= 1 and
+        bar_index - lastExitDirectionBar <= sameLegLockBars
+    )
+
+    bullRebreakOverride = (
+        recentBullExit and
+        not chopZone and
+        close > open and
+        close > recentHigh3 and
+        close > ema9 and
+        close > vwap and
+        ema9 >= ema9[1] and
+        bodySize > atr14 * 0.40 and
+        rsi > rsi[1] and
+        rsi >= 53
+    )
+
+    bearRebreakOverride = (
+        recentBearExit and
+        not chopZone and
+        close < open and
+        close < recentLow3 and
+        close < ema9 and
+        close < vwap and
+        ema9 <= ema9[1] and
+        bodySize > atr14 * 0.40 and
+        rsi < rsi[1] and
+        rsi <= 47
+    )
+
+    bullEntryCooldownOK = cooldownOK or bullRebreakOverride
+    bearEntryCooldownOK = cooldownOK or bearRebreakOverride
+
+    bullLegOK = not sameBullLegLocked or bullRebreakOverride
+    bearLegOK = not sameBearLegLocked or bearRebreakOverride
+
+    //====================================================
+    // ENTRY STATE
+    //====================================================
+    callEntryStateOK = state == 0 or state == 1
+    putEntryStateOK = state == 0 or state == -1
+
+    //====================================================
+    // PREP
+    //====================================================
+    callPrep = (
+        true and
+        state == 0 and
+        cooldownOK and
+        not chopZone and
+        not strongBearContext and
+        ema9 > ema21 and
+        close > ema21 and
+        close > vwap and
+        rsi >= 50 and
+        rsi <= 61
+    )
+
+    putPrep = (
+        true and
+        state == 0 and
+        cooldownOK and
+        not chopZone and
+        not strongBullContext and
+        ema9 < ema21 and
+        close < ema21 and
+        close < vwap and
+        rsi <= 50 and
+        rsi >= 39
+    )
+
+    //====================================================
+    // NORMAL ENTRY
+    //====================================================
+    callNormalEntry = (
+        true and
+        state == 1 and
+        not chopZone and
+        not strongBearContext and
+        bullLegOK and
+        bullTrend and
+        rsi >= 54 and
+        rsi <= 72 and
+        close > high[1]
+    )
+
+    putNormalEntry = (
+        true and
+        state == -1 and
+        not chopZone and
+        not strongBullContext and
+        bearLegOK and
+        bearTrend and
+        rsi <= 46 and
+        rsi >= 28 and
+        close < low[1]
+    )
+
+    //====================================================
+    // MOMENTUM QUALITY
+    //====================================================
+    momentumBullQuality = (
+        ema9 > ema21 and
+        spread > momentumMinSpread and
+        close > vwap and
+        close > ema9
+    )
+
+    momentumBearQuality = (
+        ema9 < ema21 and
+        spread > momentumMinSpread and
+        close < vwap and
+        close < ema9
+    )
+
+    //====================================================
+    // FAST ENTRY
+    //====================================================
+    callFastScore = (
+        (close > high[1] ? 1 : 0) +
+        (emaBullSlope ? 1 : 0) +
+        (moderateVolume ? 1 : 0) +
+        (mediumBullCandle ? 1 : 0) +
+        (close - vwap > atr14 * 0.12 ? 1 : 0)
+    )
+
+    putFastScore = (
+        (close < low[1] ? 1 : 0) +
+        (emaBearSlope ? 1 : 0) +
+        (moderateVolume ? 1 : 0) +
+        (mediumBearCandle ? 1 : 0) +
+        (vwap - close > atr14 * 0.12 ? 1 : 0)
+    )
+
+    callFastEntry = (
+        true and
+        callEntryStateOK and
+        bullEntryCooldownOK and
+        not chopZone and
+        not strongBearContext and
+        bullLegOK and
+        ema9 > ema21 and
+        close > ema9 and
+        close > vwap and
+        rsi >= 52 and
+        rsi <= 76 and
+        callFastScore >= 3 and
+        (close > high[1] or veryLargeBull)
+    )
+
+    putFastEntry = (
+        true and
+        putEntryStateOK and
+        bearEntryCooldownOK and
+        not chopZone and
+        not strongBullContext and
+        bearLegOK and
+        ema9 < ema21 and
+        close < ema9 and
+        close < vwap and
+        rsi <= 48 and
+        rsi >= 24 and
+        putFastScore >= 3 and
+        (close < low[1] or veryLargeBear)
+    )
+
+    //====================================================
+    // SHOCK MOMENTUM
+    //====================================================
+    shockVolume = not na(volAvg20) and volume > volAvg20 * 1.35
+
+    shockBullBody = close > open and bodySize > atr14 * 0.90
+    shockBearBody = close < open and bodySize > atr14 * 0.90
+
+    shockBullStructure = close > high[1] and close > vwap and close > ema9
+    shockBearStructure = close < low[1] and close < vwap and close < ema9
+
+    shockCallMomentum = (
+        true and
+        callEntryStateOK and
+        bullEntryCooldownOK and
+        not chopZone and
+        bullLegOK and
+        shockBullBody and
+        shockBullStructure and
+        shockVolume and
+        rsi >= 54 and
+        rsi <= 84
+    )
+
+    shockPutMomentum = (
+        true and
+        putEntryStateOK and
+        bearEntryCooldownOK and
+        not chopZone and
+        bearLegOK and
+        shockBearBody and
+        shockBearStructure and
+        shockVolume and
+        rsi <= 46 and
+        rsi >= 12
+    )
+
+    //====================================================
+    // CLASSIC MOMENTUM
+    //====================================================
+    classicCallMomentum = (
+        true and
+        callEntryStateOK and
+        bullEntryCooldownOK and
+        not chopZone and
+        bullLegOK and
+        momentumBullQuality and
+        bullAcceleration and
+        rsi >= 55 and
+        rsi <= 82 and
+        (
+            (volumeSurge and largeBullCandle) or
+            (strongVolumeSurge and veryLargeBull)
+        )
+    )
+
+    classicPutMomentum = (
+        true and
+        putEntryStateOK and
+        bearEntryCooldownOK and
+        not chopZone and
+        bearLegOK and
+        momentumBearQuality and
+        bearAcceleration and
+        rsi <= 45 and
+        rsi >= 18 and
+        (
+            (volumeSurge and largeBearCandle) or
+            (strongVolumeSurge and veryLargeBear)
+        )
+    )
+
+    //====================================================
+    // CONTINUATION MOMENTUM
+    //====================================================
+    callContinuationScore = (
+        (close > high[1] ? 1 : 0) +
+        (emaBullSlope ? 1 : 0) +
+        (continuationVolume ? 1 : 0) +
+        (largeBullCandle ? 1 : 0) +
+        (rsi > rsi[1] ? 1 : 0)
+    )
+
+    putContinuationScore = (
+        (close < low[1] ? 1 : 0) +
+        (emaBearSlope ? 1 : 0) +
+        (continuationVolume ? 1 : 0) +
+        (largeBearCandle ? 1 : 0) +
+        (rsi < rsi[1] ? 1 : 0)
+    )
+
+    callContinuationMomentum = (
+        true and
+        callEntryStateOK and
+        bullEntryCooldownOK and
+        not chopZone and
+        bullLegOK and
+        momentumBullQuality and
+        rsi >= 54 and
+        rsi <= 80 and
+        callContinuationScore >= 4
+    )
+
+    putContinuationMomentum = (
+        true and
+        putEntryStateOK and
+        bearEntryCooldownOK and
+        not chopZone and
+        bearLegOK and
+        momentumBearQuality and
+        rsi <= 46 and
+        rsi >= 20 and
+        putContinuationScore >= 4
+    )
+
+    //====================================================
+    // CLEAN TREND CONTINUATION
+    //====================================================
+    cleanBullContinuation = (
+        true and
+        callEntryStateOK and
+        bullEntryCooldownOK and
+        bullLegOK and
+        not chopZone and
+        ema9 > ema21 and
+        ema9 > ema9[1] and
+        ema9[1] >= ema9[2] and
+        ema21 >= ema21[1] and
+        close > ema9 and
+        close > ema21 and
+        close > vwap and
+        close > recentHigh3 and
+        close - ema21 > atr14 * 0.15 and
+        spread > momentumMinSpread and
+        rsi >= 54 and
+        rsi <= 80 and
+        rsi > rsi[1] and
+        (bodySize > atr14 * 0.28 or moderateVolume)
+    )
+
+    cleanBearContinuation = (
+        true and
+        putEntryStateOK and
+        bearEntryCooldownOK and
+        bearLegOK and
+        not chopZone and
+        ema9 < ema21 and
+        ema9 < ema9[1] and
+        ema9[1] <= ema9[2] and
+        ema21 <= ema21[1] and
+        close < ema9 and
+        close < ema21 and
+        close < vwap and
+        close < recentLow3 and
+        ema21 - close > atr14 * 0.15 and
+        spread > momentumMinSpread and
+        rsi <= 48 and
+        rsi >= 18 and
+        rsi < rsi[1] and
+        (bodySize > atr14 * 0.28 or moderateVolume)
+    )
+
+    //====================================================
+    // LATE ENTRY FILTER
+    //====================================================
+    bullExtended1 = close[1] > ema21[1] + atr14[1] * 0.90
+    bullExtended2 = close[2] > ema21[2] + atr14[2] * 0.75
+
+    bearExtended1 = close[1] < ema21[1] - atr14[1] * 0.90
+    bearExtended2 = close[2] < ema21[2] - atr14[2] * 0.75
+
+    lateBullEntry = (
+        bullExtended1 and
+        bullExtended2 and
+        close > ema21 + atr14 * 1.15 and
+        rsi >= 68
+    )
+
+    lateBearEntry = (
+        bearExtended1 and
+        bearExtended2 and
+        close < ema21 - atr14 * 1.15 and
+        rsi <= 32
+    )
+
+    //====================================================
+    // CRASH ENGINE
+    //====================================================
+    crashRange = high - low
+
+    crashCloseNearLow = (
+        crashRange > 0 and
+        (close - low) / crashRange <= 0.34
+    )
+
+    strongBullProtection = (
+        ema9 > ema21 and
+        ema9 > ema9[1] and
+        ema21 >= ema21[1] and
+        close > ema21 and
+        close > vwap and
+        rsi >= 58
+    )
+
+    crashBodyA = close < open and bodySize > atr14 * 0.68
+
+    crashStructureA = (
+        close < low[1] and
+        close < ema9 and
+        close < vwap
+    )
+
+    crashVolumeA = not na(volAvg20) and volume > volAvg20 * 1.08
+
+    crashPathA = (
+        crashBodyA and
+        crashStructureA and
+        crashCloseNearLow and
+        crashVolumeA and
+        rsi < 53 and
+        not strongBullProtection
+    )
+
+    crashBodyB = close < open and bodySize > atr14 * 0.42
+
+    crashStructureB = (
+        close < low[1] and
+        close < low[2] and
+        close < ema9 and
+        close < vwap and
+        ema9 <= ema9[1]
+    )
+
+    crashVolumeB = not na(volAvg20) and volume > volAvg20 * 0.90
+
+    crashPathB = (
+        crashBodyB and
+        crashStructureB and
+        crashVolumeB and
+        rsi < 49 and
+        not strongBullProtection
+    )
+
+    //====================================================
+    // EXTREME SHOCK
+    //====================================================
+    extremeBody = close < open and bodySize > atr14 * 1.05
+    extremeRange = crashRange > atr14 * 1.25
+
+    extremeBreak = (
+        close < low[1] and
+        low < low[1] - atr14 * 0.20
+    )
+
+    extremeLocation = close < ema9 and close < vwap
+    extremeMomentum = rsi < rsi[1] and rsi < 60
+
+    extremeCloseQuality = (
+        crashRange > 0 and
+        (close - low) / crashRange <= 0.40
+    )
+
+    extremeShockPath = (
+        extremeBody and
+        extremeRange and
+        extremeBreak and
+        extremeLocation and
+        extremeMomentum and
+        extremeCloseQuality
+    )
+
+    //====================================================
+    // WATERFALL
+    //====================================================
+    waterfallGap = open < close[1] - atr14 * 0.35
+
+    waterfallContinuation = (
+        close < open and
+        close < low[1] and
+        close < ema9 and
+        close < vwap and
+        bodySize > atr14 * 0.48 and
+        rsi < 52
+    )
+
+    waterfallPath = (
+        waterfallGap and
+        waterfallContinuation and
+        not strongBullProtection
+    )
+
+    //====================================================
+    // STRUCTURAL BREAK
+    //====================================================
+    support3 = ta.lowest(low[1], 3)
+    support5 = ta.lowest(low[1], 5)
+
+    structuralBreak = (
+        close < support3 and
+        low < support5 and
+        close < ema9 and
+        close < ema21 and
+        close < vwap
+    )
+
+    fastDownDisplacement = (
+        ema9 < ema9[1] and
+        close < ema9 - atr14 * 0.30
+    )
+
+    structuralBody = close < open and bodySize > atr14 * 0.55
+    structuralMomentum = rsi < rsi[1] and rsi < 55
+
+    structuralCloseQuality = (
+        crashRange > 0 and
+        (close - low) / crashRange <= 0.42
+    )
+
+    structuralShockPath = (
+        structuralBreak and
+        fastDownDisplacement and
+        structuralBody and
+        structuralMomentum and
+        structuralCloseQuality and
+        not strongBullProtection
+    )
+
+    gapStructuralShock = (
+        open < support3 - atr14 * 0.20 and
+        close < open and
+        close < ema9 and
+        close < vwap and
+        bodySize > atr14 * 0.38 and
+        rsi < 52 and
+        not strongBullProtection
+    )
+
+    //====================================================
+    // OPENING WATERFALL
+    //====================================================
+    openingWindow = barsFromDayStart <= 3
+    openingGapDown = open < close[1] - atr14 * 0.25
+
+    openingWaterfallBody = close < open and bodySize > atr14 * 0.65
+
+    openingWaterfallBreak = (
+        low < ta.lowest(low[1], 5) and
+        close < low[1]
+    )
+
+    openingWaterfallLocation = close < ema9 and close < vwap
+    openingWaterfallMomentum = rsi < rsi[1] and rsi < 58
+
+    openingWaterfallQuality = (
+        crashRange > 0 and
+        (close - low) / crashRange <= 0.45
+    )
+
+    openingWaterfallPath = (
+        openingWindow and
+        openingWaterfallBody and
+        openingWaterfallBreak and
+        openingWaterfallLocation and
+        openingWaterfallMomentum and
+        openingWaterfallQuality and
+        (openingGapDown or crashRange > atr14 * 1.10)
+    )
+
+    //====================================================
+    // POST CALL BREAKDOWN
+    //====================================================
+    recentCallExit = (
+        lastExitDirection == 1 and
+        not na(lastExitDirectionBar) and
+        bar_index - lastExitDirectionBar >= 1 and
+        bar_index - lastExitDirectionBar <= 4
+    )
+
+    postCallBearShockPath = (
+        recentCallExit and
+        not chopZone and
+        close < open and
+        close < recentLow3 and
+        close < ema9 and
+        close < vwap and
+        bodySize > atr14 * 0.48 and
+        rsi < rsi[1] and
+        rsi < 52 and
+        crashRange > 0 and
+        (close - low) / crashRange <= 0.45 and
+        (close < ema21 or bodySize > atr14 * 0.68)
+    )
+
+    //====================================================
+    // ROTATION CRASH EXCEPTION
+    //====================================================
+    rotationCrashCloseQuality = (
+        crashRange > 0 and
+        (close - low) / crashRange <= 0.24
+    )
+
+    rotationCrashVolume = not na(volAvg20) and volume > volAvg20 * 1.35
+
+    rotationCrashException = (
+        close < open and
+        bodySize > atr14 * 1.15 and
+        crashRange > atr14 * 1.20 and
+        close < low[1] and
+        close < support3 and
+        close < ema9 and
+        close < ema21 and
+        close < vwap and
+        ema9 <= ema9[1] and
+        ema21 <= ema21[1] and
+        rotationCrashCloseQuality and
+        rsi < rsi[1] and
+        rsi < 43 and
+        (rotationCrashVolume or bodySize > atr14 * 1.35)
+    )
+
+    //====================================================
+    // FINAL SHOCK CRASH
+    //====================================================
+    nonOpeningShockPath = (
+        extremeShockPath or
+        waterfallPath or
+        structuralShockPath or
+        gapStructuralShock
+    )
+
+    baseShockCrashPath = (
+        openingWaterfallPath or
+        postCallBearShockPath or
+        (
+            nonOpeningShockPath and
+            (not whipsawZone or bodySize > atr14 * 0.85)
+        )
+    )
+
+    shockCrashPath = rotationChopZone ? rotationCrashException : baseShockCrashPath
+
+    regularCrashAllowed = (
+        not rotationChopZone or
+        rotationCrashException
+    )
+
+    earlyCrashMP = (
+        true and
+        putEntryStateOK and
+        (
+            shockCrashPath or
+            (
+                bearEntryCooldownOK and
+                regularCrashAllowed and
+                not chopZone and
+                bearLegOK and
+                (crashPathA or crashPathB)
+            )
+        )
+    )
+
+    //====================================================
+    // EARLY SURGE MC
+    //====================================================
+    earlyDisplacementVolume = not na(volAvg20) and volume > volAvg20 * 1.20
+
+    earlySurgeMC = (
+        true and
+        callEntryStateOK and
+        bullEntryCooldownOK and
+        not chopZone and
+        bullLegOK and
+        close > open and
+        bodySize > atr14 * 0.80 and
+        close > high[1] and
+        close > ema9 and
+        close > vwap and
+        earlyDisplacementVolume and
+        rsi > 52
+    )
+
+    //====================================================
+    // PRESSURE MOMENTUM
+    //====================================================
+    pressureCallMomentum = (
+        true and
+        callEntryStateOK and
+        bullEntryCooldownOK and
+        not chopZone and
+        bullLegOK and
+        close > open and
+        close > high[1] and
+        close > ema9 and
+        close > vwap and
+        ema9 >= ema9[1] and
+        bodySize > atr14 * 0.42 and
+        rsi > rsi[1] and
+        rsi >= 53 and
+        rsi <= 78 and
+        (moderateVolume or close > ema21 + atr14 * 0.18)
+    )
+
+    pressurePutMomentum = (
+        true and
+        putEntryStateOK and
+        bearEntryCooldownOK and
+        not chopZone and
+        bearLegOK and
+        close < open and
+        close < low[1] and
+        close < ema9 and
+        close < vwap and
+        ema9 <= ema9[1] and
+        bodySize > atr14 * 0.42 and
+        rsi < rsi[1] and
+        rsi <= 47 and
+        rsi >= 20 and
+        (moderateVolume or close < ema21 - atr14 * 0.18)
+    )
+
+    //====================================================
+    // SHOCK RECOVERY ENGINE
+    //====================================================
+    recoveryHigh5 = ta.highest(high[1], 5)
+    recoveryLow5 = ta.lowest(low[1], 5)
+
+    bullRecoveryAgeOK = (
+        bearShockRecoveryLock and
+        not na(bearShockBar) and
+        bar_index - bearShockBar >= 3
+    )
+
+    bearRecoveryAgeOK = (
+        bullShockRecoveryLock and
+        not na(bullShockBar) and
+        bar_index - bullShockBar >= 3
+    )
+
+    bullEMA21Turn = ema21 > ema21[1] and ema21[1] >= ema21[2]
+    bearEMA21Turn = ema21 < ema21[1] and ema21[1] <= ema21[2]
+
+    bullVWAPHold = close > vwap and close[1] > vwap[1]
+    bearVWAPHold = close < vwap and close[1] < vwap[1]
+
+    bullEMA21Hold = close > ema21 and close[1] > ema21[1]
+    bearEMA21Hold = close < ema21 and close[1] < ema21[1]
+
+    bullRecoveryConfirmed = (
+        true and
+        bullRecoveryAgeOK and
+        ema9 > ema21 and
+        ema9 > ema9[1] and
+        bullEMA21Turn and
+        bullVWAPHold and
+        bullEMA21Hold and
+        close > ema9 and
+        close > recoveryHigh5 and
+        rsi >= 55 and
+        rsi > rsi[1]
+    )
+
+    bearRecoveryConfirmed = (
+        true and
+        bearRecoveryAgeOK and
+        ema9 < ema21 and
+        ema9 < ema9[1] and
+        bearEMA21Turn and
+        bearVWAPHold and
+        bearEMA21Hold and
+        close < ema9 and
+        close < recoveryLow5 and
+        rsi <= 45 and
+        rsi < rsi[1]
+    )
+
+    if bearShockRecoveryLock and bullRecoveryConfirmed
+        bearShockRecoveryLock := false
+        bearShockBar := na
+
+    if bullShockRecoveryLock and bearRecoveryConfirmed
+        bullShockRecoveryLock := false
+        bullShockBar := na
+
+    //====================================================
+    // FINAL ENTRY SIGNALS
+    //====================================================
+    regularCallMomentum = (
+        classicCallMomentum or
+        callContinuationMomentum or
+        pressureCallMomentum or
+        cleanBullContinuation
+    )
+
+    regularPutMomentum = (
+        classicPutMomentum or
+        putContinuationMomentum or
+        pressurePutMomentum or
+        cleanBearContinuation
+    )
+
+    rawCallMomentumEntry = (
+        earlySurgeMC or
+        shockCallMomentum or
+        (
+            regularCallMomentum and
+            not strongBearContext and
+            not lateBullEntry
+        )
+    )
+
+    rawPutMomentumEntry = (
+        earlyCrashMP or
+        shockPutMomentum or
+        (
+            regularPutMomentum and
+            not strongBullContext and
+            not lateBearEntry
+        )
+    )
+
+    momentumRepeatBars = 9
+
+    mcRepeatOK = (
+        na(lastMCBar) or
+        bar_index - lastMCBar > momentumRepeatBars or
+        (
+            bar_index - lastMCBar >= 5 and
+            cleanBullContinuation and
+            close > recentHigh3 + atr14 * 0.22
+        )
+    )
+
+    mpRepeatOK = (
+        na(lastMPBar) or
+        bar_index - lastMPBar > momentumRepeatBars or
+        (
+            bar_index - lastMPBar >= 5 and
+            cleanBearContinuation and
+            close < recentLow3 - atr14 * 0.22
+        )
+    )
+
+    callMomentumEntry = (
+        rawCallMomentumEntry and
+        not bearShockRecoveryLock and
+        mcRepeatOK
+    )
+
+    putMomentumEntry = (
+        rawPutMomentumEntry and
+        not bullShockRecoveryLock and
+        mpRepeatOK
+    )
+
+    callEntrySignal = (
+        (callNormalEntry or callFastEntry) and
+        not callMomentumEntry and
+        not strongBearContext and
+        not lateBullEntry
+    )
+
+    putEntrySignal = (
+        (putNormalEntry or putFastEntry) and
+        not putMomentumEntry and
+        not strongBullContext and
+        not lateBearEntry
+    )
+
+    if callMomentumEntry
+        lastMCBar := bar_index
+
+    if putMomentumEntry
+        lastMPBar := bar_index
+
+    //====================================================
+    // RECORD SHOCK REGIMES
+    //====================================================
+    if earlyCrashMP
+        bearShockRecoveryLock := true
+        bearShockBar := bar_index
+
+        bullShockRecoveryLock := false
+        bullShockBar := na
+
+    if callMomentumEntry and (earlySurgeMC or shockCallMomentum)
+        bullShockRecoveryLock := true
+        bullShockBar := bar_index
+
+        bearShockRecoveryLock := false
+        bearShockBar := na
+
+    //====================================================
+    // ACTIVE TRADE TRACKING
+    //====================================================
+    if state == 2
+        if na(peakPrice) or high > peakPrice
+            peakPrice := high
+            peakBar := bar_index
+
+    if state == -2
+        if na(troughPrice) or low < troughPrice
+            troughPrice := low
+            troughBar := bar_index
+
+    barsHeld = na(entryBar) ? 0 : bar_index - entryBar
+    holdOK = momentumTrade ? barsHeld >= momentumMinHold : barsHeld >= normalMinHold
+
+    //====================================================
+    // FAVORABLE EXCURSION
+    //====================================================
+    callMFE = state == 2 and not na(entryPrice) and not na(peakPrice) ? peakPrice - entryPrice : 0.0
+    putMFE = state == -2 and not na(entryPrice) and not na(troughPrice) ? entryPrice - troughPrice : 0.0
+
+    callHadStrongRun = callMFE >= atr14 * 1.15
+    putHadStrongRun = putMFE >= atr14 * 1.15
+
+    barsSincePeak = na(peakBar) ? 999 : bar_index - peakBar
+    barsSinceTrough = na(troughBar) ? 999 : bar_index - troughBar
+
+    recentCallPeak = barsSincePeak <= 4
+    recentPutTrough = barsSinceTrough <= 4
+
+    //====================================================
+    // STRONG TREND PROTECTION
+    //====================================================
+    callStrongTrend = (
+        state == 2 and
+        ema9 > ema21 and
+        ema9 >= ema9[1] and
+        ema21 >= ema21[1] and
+        close > ema21 and
+        close > vwap and
+        rsi >= 55
+    )
+
+    putStrongTrend = (
+        state == -2 and
+        ema9 < ema21 and
+        ema9 <= ema9[1] and
+        ema21 <= ema21[1] and
+        close < ema21 and
+        close < vwap and
+        rsi <= 45
+    )
+
+    callTrendStillHealthy = (
+        state == 2 and
+        ema9 > ema21 and
+        ema21 >= ema21[1] and
+        close > ema21 and
+        close > vwap and
+        spread > momentumMinSpread and
+        rsi >= 52
+    )
+
+    putTrendStillHealthy = (
+        state == -2 and
+        ema9 < ema21 and
+        ema21 <= ema21[1] and
+        close < ema21 and
+        close < vwap and
+        spread > momentumMinSpread and
+        rsi <= 48
+    )
+
+    //====================================================
+    // SHOCK EXIT
+    //====================================================
+    callShockCandle = close < open and bodySize > atr14 * 0.72
+
+    callShockRetrace = (
+        not na(peakPrice) and
+        peakPrice - close > atr14 * 0.90
+    )
+
+    callShockStructure = close < low[1]
+    callShockEMA = close < ema9
+    callShockRSI = rsi < rsi[1] and rsi < 60
+    callShockVolume = not na(volAvg20) and volume > volAvg20 * 1.15
+
+    callShockScore = (
+        (callShockStructure ? 1 : 0) +
+        (callShockEMA ? 1 : 0) +
+        (callShockRSI ? 1 : 0) +
+        (callShockVolume ? 1 : 0)
+    )
+
+    callShockSevereDamage = (
+        close < ema21 or
+        close < vwap or
+        bodySize > atr14 * 1.00 or
+        (callShockRetrace and rsi < 48)
+    )
+
+    callShockExit = (
+        true and
+        state == 2 and
+        holdOK and
+        callHadStrongRun and
+        recentCallPeak and
+        callShockCandle and
+        callShockRetrace and
+        callShockScore >= 2 and
+        (not callTrendStillHealthy or callShockSevereDamage)
+    )
+
+    putShockCandle = close > open and bodySize > atr14 * 0.72
+
+    putShockRetrace = (
+        not na(troughPrice) and
+        close - troughPrice > atr14 * 0.90
+    )
+
+    putShockStructure = close > high[1]
+    putShockEMA = close > ema9
+    putShockRSI = rsi > rsi[1] and rsi > 40
+    putShockVolume = not na(volAvg20) and volume > volAvg20 * 1.15
+
+    putShockScore = (
+        (putShockStructure ? 1 : 0) +
+        (putShockEMA ? 1 : 0) +
+        (putShockRSI ? 1 : 0) +
+        (putShockVolume ? 1 : 0)
+    )
+
+    putShockSevereDamage = (
+        close > ema21 or
+        close > vwap or
+        bodySize > atr14 * 1.00 or
+        (putShockRetrace and rsi > 52)
+    )
+
+    putShockExit = (
+        true and
+        state == -2 and
+        holdOK and
+        putHadStrongRun and
+        recentPutTrough and
+        putShockCandle and
+        putShockRetrace and
+        putShockScore >= 2 and
+        (not putTrendStillHealthy or putShockSevereDamage)
+    )
+
+    //====================================================
+    // CALL TREND EXIT
+    //====================================================
+    callBelowEMA9 = close < ema9
+    callPreviousLowBreak = close < low[1]
+    callRSIWeak = rsi < 50
+
+    callLargeBear = close < open and not na(bodyAvg20) and bodySize > bodyAvg20 * 1.30
+
+    callATRWeak = (
+        not na(peakPrice) and
+        peakPrice - close > atr14 * 1.05
+    )
+
+    callTrendWeakScore = (
+        (callPreviousLowBreak ? 1 : 0) +
+        (callRSIWeak ? 1 : 0) +
+        (callLargeBear ? 1 : 0) +
+        (callATRWeak ? 1 : 0)
+    )
+
+    callEarlyRetrace = (
+        not na(peakPrice) and
+        peakPrice - close > atr14 * 0.72
+    )
+
+    callEarlyBearBody = close < open and not na(bodyAvg20) and bodySize > bodyAvg20 * 0.85
+    callEarlyRSI = rsi < rsi[1] and rsi < 56
+
+    callEarlyWeakScore = (
+        (callPreviousLowBreak ? 1 : 0) +
+        (callEarlyRetrace ? 1 : 0) +
+        (callEarlyBearBody ? 1 : 0) +
+        (callEarlyRSI ? 1 : 0)
+    )
+
+    callSevereDamage = (
+        close < ema21 or
+        close < vwap or
+        bodySize > atr14 * 0.72 or
+        (callEarlyRetrace and rsi < 48)
+    )
+
+    callDamageExit = (
+        true and
+        state == 2 and
+        barsHeld >= 2 and
+        not callShockExit and
+        close < ema9 and
+        close < low[1] and
+        rsi < rsi[1] and
+        rsi < 58 and
+        (
+            callEarlyRetrace or
+            (callEarlyBearBody and bodySize > atr14 * 0.42)
+        ) and
+        (
+            not whipsawZone or
+            callSevereDamage
+        ) and
+        (
+            not callTrendStillHealthy or
+            callSevereDamage
+        )
+    )
+
+    callEarlyExit = (
+        true and
+        state == 2 and
+        barsHeld >= 2 and
+        not callShockExit and
+        not callStrongTrend and
+        not callTrendStillHealthy and
+        not whipsawZone and
+        callBelowEMA9 and
+        callEarlyWeakScore >= 3
+    )
+
+    callFullTrendExit = (
+        true and
+        state == 2 and
+        holdOK and
+        not callShockExit and
+        not callStrongTrend and
+        not callTrendStillHealthy and
+        callBelowEMA9 and
+        callTrendWeakScore >= 2
+    )
+
+    callDeteriorationScore = (
+        (close < vwap ? 1 : 0) +
+        (close < ema21 ? 1 : 0) +
+        (rsi < 50 ? 1 : 0) +
+        (ema9 < ema9[1] ? 1 : 0)
+    )
+
+    callFastWeakExit = (
+        true and
+        state == 2 and
+        barsHeld >= 2 and
+        not callShockExit and
+        not callTrendStillHealthy and
+        not whipsawZone and
+        close < ema9 and
+        close < low[1] and
+        rsi < rsi[1] and
+        bodySize > atr14 * 0.30 and
+        callDeteriorationScore >= 2
+    )
+
+    callTrendExit = (
+        callDamageExit or
+        callEarlyExit or
+        callFullTrendExit or
+        callFastWeakExit
+    )
+
+    //====================================================
+    // PUT TREND EXIT
+    //====================================================
+    putAboveEMA9 = close > ema9
+    putPreviousHighBreak = close > high[1]
+    putRSIWeak = rsi > 50
+
+    putLargeBull = close > open and not na(bodyAvg20) and bodySize > bodyAvg20 * 1.30
+
+    putATRWeak = (
+        not na(troughPrice) and
+        close - troughPrice > atr14 * 1.05
+    )
+
+    putTrendWeakScore = (
+        (putPreviousHighBreak ? 1 : 0) +
+        (putRSIWeak ? 1 : 0) +
+        (putLargeBull ? 1 : 0) +
+        (putATRWeak ? 1 : 0)
+    )
+
+    putEarlyRetrace = (
+        not na(troughPrice) and
+        close - troughPrice > atr14 * 0.72
+    )
+
+    putEarlyBullBody = close > open and not na(bodyAvg20) and bodySize > bodyAvg20
+    putEarlyRSI = rsi > rsi[1] and rsi > 44
+
+    putEarlyWeakScore = (
+        (putPreviousHighBreak ? 1 : 0) +
+        (putEarlyRetrace ? 1 : 0) +
+        (putEarlyBullBody ? 1 : 0) +
+        (putEarlyRSI ? 1 : 0)
+    )
+
+    putSevereDamage = (
+        close > ema21 or
+        close > vwap or
+        bodySize > atr14 * 0.72 or
+        (putEarlyRetrace and rsi > 52)
+    )
+
+    putDamageExit = (
+        true and
+        state == -2 and
+        barsHeld >= 2 and
+        not putShockExit and
+        close > ema9 and
+        close > high[1] and
+        rsi > rsi[1] and
+        rsi > 42 and
+        (
+            putEarlyRetrace or
+            (putEarlyBullBody and bodySize > atr14 * 0.42)
+        ) and
+        (
+            not whipsawZone or
+            putSevereDamage
+        ) and
+        (
+            not putTrendStillHealthy or
+            putSevereDamage
+        )
+    )
+
+    putEarlyExit = (
+        true and
+        state == -2 and
+        barsHeld >= 2 and
+        not putShockExit and
+        not putStrongTrend and
+        not putTrendStillHealthy and
+        not whipsawZone and
+        putAboveEMA9 and
+        putEarlyWeakScore >= 3
+    )
+
+    putFullTrendExit = (
+        true and
+        state == -2 and
+        holdOK and
+        not putShockExit and
+        not putStrongTrend and
+        not putTrendStillHealthy and
+        putAboveEMA9 and
+        putTrendWeakScore >= 2
+    )
+
+    putDeteriorationScore = (
+        (close > vwap ? 1 : 0) +
+        (close > ema21 ? 1 : 0) +
+        (rsi > 50 ? 1 : 0) +
+        (ema9 > ema9[1] ? 1 : 0)
+    )
+
+    putFastWeakExit = (
+        true and
+        state == -2 and
+        barsHeld >= 2 and
+        not putShockExit and
+        not putTrendStillHealthy and
+        not whipsawZone and
+        close > ema9 and
+        close > high[1] and
+        rsi > rsi[1] and
+        bodySize > atr14 * 0.30 and
+        putDeteriorationScore >= 2
+    )
+
+    putTrendExit = (
+        putDamageExit or
+        putEarlyExit or
+        putFullTrendExit or
+        putFastWeakExit
+    )
+
+    //====================================================
+    // HARD EXIT
+    //====================================================
+    callEMA21Break = close < ema21
+    callVWAPBreak = close < vwap
+    callEMACross = ema9 < ema21
+
+    callHardExit = (
+        true and
+        state == 2 and
+        holdOK and
+        not callShockExit and
+        (
+            (callEMA21Break and callVWAPBreak) or
+            (callEMACross and close < ema21)
+        )
+    )
+
+    putEMA21Break = close > ema21
+    putVWAPBreak = close > vwap
+    putEMACross = ema9 > ema21
+
+    putHardExit = (
+        true and
+        state == -2 and
+        holdOK and
+        not putShockExit and
+        (
+            (putEMA21Break and putVWAPBreak) or
+            (putEMACross and close > ema21)
+        )
+    )
+
+    //====================================================
+    // FINAL EXIT
+    //====================================================
+    callExit = callShockExit or callTrendExit or callHardExit
+    putExit = putShockExit or putTrendExit or putHardExit
+
+    //====================================================
+    // EXIT PRIORITY
+    //====================================================
+    rawSxSignal = callShockExit or putShockExit
+
+    rawHxSignal = (
+        not rawSxSignal and
+        (callHardExit or putHardExit)
+    )
+
+    rawXSignal = (
+        not rawSxSignal and
+        not rawHxSignal and
+        (callTrendExit or putTrendExit)
+    )
+
+    exitDisplayCooldownBars = 3
+
+    exitDisplayOK = (
+        na(lastExitDisplayBar) or
+        bar_index - lastExitDisplayBar > exitDisplayCooldownBars
+    )
+
+    sxSignal = rawSxSignal and exitDisplayOK
+    hxSignal = rawHxSignal and exitDisplayOK
+    xSignal = rawXSignal and exitDisplayOK
+
+    if sxSignal or hxSignal or xSignal
+        lastExitDisplayBar := bar_index
+
+    //====================================================
+    // CONTINUATION ENGINE
+    //====================================================
+    ctnCooldownBars = 10
+
+    ctnUpCooldownOK = na(lastCtnUpBar) or bar_index - lastCtnUpBar > ctnCooldownBars
+    ctnDownCooldownOK = na(lastCtnDownBar) or bar_index - lastCtnDownBar > ctnCooldownBars
+
+    ctnHigh3 = ta.highest(high[1], 3)
+    ctnLow3 = ta.lowest(low[1], 3)
+
+    ctnUpStructure = (
+        state == 2 and
+        barsHeld >= 3 and
+        ema9 > ema21 and
+        emaBullSlope and
+        close > ema9 and
+        close > vwap and
+        spread > momentumMinSpread
+    )
+
+    ctnDownStructure = (
+        state == -2 and
+        barsHeld >= 3 and
+        ema9 < ema21 and
+        ema9 < ema9[1] and
+        ema9[1] <= ema9[2] and
+        ema21 <= ema21[1] and
+        close < ema9 and
+        close < ema21 and
+        close < vwap and
+        ema21 - close > atr14 * 0.12 and
+        spread > momentumMinSpread
+    )
+
+    ctnUpMomentum = (
+        rsi >= 55 and
+        rsi <= 76 and
+        rsi >= rsi[1]
+    )
+
+    ctnDownMomentum = (
+        rsi <= 45 and
+        rsi >= 24 and
+        rsi < rsi[1]
+    )
+
+    ctnUpBreak = close > ctnHigh3
+    ctnDownBreak = close < ctnLow3
+
+    ctnUpParticipation = moderateVolume or bodySize > atr14 * 0.38
+    ctnDownParticipation = moderateVolume or bodySize > atr14 * 0.42
+
+    ctnUpSignal = (
+        true and
+        ctnUpCooldownOK and
+        not chopZone and
+        not lateBullEntry and
+        not callExit and
+        ctnUpStructure and
+        ctnUpMomentum and
+        ctnUpBreak and
+        ctnUpParticipation
+    )
+
+    ctnDownSignal = (
+        true and
+        ctnDownCooldownOK and
+        not chopZone and
+        not lateBearEntry and
+        not putExit and
+        ctnDownStructure and
+        ctnDownMomentum and
+        ctnDownBreak and
+        ctnDownParticipation
+    )
+
+    if ctnUpSignal
+        lastCtnUpBar := bar_index
+
+    if ctnDownSignal
+        lastCtnDownBar := bar_index
+
+    //====================================================
+    // STATE MANAGEMENT
+    //====================================================
+    if callPrep
+        state := 1
+        prepBar := bar_index
+    else if putPrep
+        state := -1
+        prepBar := bar_index
+
+    if callMomentumEntry
+        state := 2
+        entryBar := bar_index
+        entryPrice := close
+
+        peakPrice := high
+        peakBar := bar_index
+
+        troughPrice := na
+        troughBar := na
+
+        prepBar := na
+        momentumTrade := true
+
+    else if putMomentumEntry
+        state := -2
+        entryBar := bar_index
+        entryPrice := close
+
+        troughPrice := low
+        troughBar := bar_index
+
+        peakPrice := na
+        peakBar := na
+
+        prepBar := na
+        momentumTrade := true
+
+    else if callEntrySignal
+        state := 2
+        entryBar := bar_index
+        entryPrice := close
+
+        peakPrice := high
+        peakBar := bar_index
+
+        troughPrice := na
+        troughBar := na
+
+        prepBar := na
+        momentumTrade := false
+
+    else if putEntrySignal
+        state := -2
+        entryBar := bar_index
+        entryPrice := close
+
+        troughPrice := low
+        troughBar := bar_index
+
+        peakPrice := na
+        peakBar := na
+
+        prepBar := na
+        momentumTrade := false
+
+    //====================================================
+    // PREP EXPIRATION
+    //====================================================
+    if state == 1 and not na(prepBar)
+        if bar_index - prepBar > prepExpireBars
+            state := 0
+            prepBar := na
+
+    if state == -1 and not na(prepBar)
+        if bar_index - prepBar > prepExpireBars
+            state := 0
+            prepBar := na
+
+    //====================================================
+    // EXIT RESET
+    //====================================================
+    if callExit
+        lastExitDirection := 1
+        lastExitDirectionBar := bar_index
+
+        state := 0
+        exitBar := bar_index
+
+        entryBar := na
+        entryPrice := na
+
+        peakPrice := na
+        peakBar := na
+
+        troughPrice := na
+        troughBar := na
+
+        prepBar := na
+        momentumTrade := false
+
+        lastCtnUpBar := na
+
+    if putExit
+        lastExitDirection := -1
+        lastExitDirectionBar := bar_index
+
+        state := 0
+        exitBar := bar_index
+
+        entryBar := na
+        entryPrice := na
+
+        peakPrice := na
+        peakBar := na
+
+        troughPrice := na
+        troughBar := na
+
+        prepBar := na
+        momentumTrade := false
+
+        lastCtnDownBar := na
+
+    //====================================================
+    // LEG LOCK RESET
+    //====================================================
+    if lastExitDirection == 1 and (ema9 < ema21 or close < vwap)
+        lastExitDirection := 0
+        lastExitDirectionBar := na
+
+    if lastExitDirection == -1 and (ema9 > ema21 or close > vwap)
+        lastExitDirection := 0
+        lastExitDirectionBar := na
+
+    //====================================================
+    // CRASH DISPLAY COOLDOWN
+    //====================================================
+    crashDisplayCooldownBars = 12
+
+    crashDisplayCooldownOK = (
+        na(lastCrashDisplayBar) or
+        bar_index - lastCrashDisplayBar > crashDisplayCooldownBars
+    )
+
+    crashSignalRaw = earlyCrashMP
+
+    crashSignalDisplay = (
+        crashSignalRaw and
+        not crashSignalRaw[1] and
+        crashDisplayCooldownOK
+    )
+
+    if crashSignalDisplay
+        lastCrashDisplayBar := bar_index
+    liveBullChase = (
+        rsi >= 77 or
+        (
+            close > ema9 + atr14 * 1.00 and
+            rsi >= 69
+        ) or
+        (
+            close > vwap + atr14 * 1.40 and
+            bodySize > atr14 * 1.10
+        )
+    )
+
+    liveBearChase = (
+        rsi <= 21 or
+        (
+            close < ema9 - atr14 * 1.00 and
+            rsi <= 31
+        ) or
+        (
+            close < vwap - atr14 * 1.40 and
+            bodySize > atr14 * 1.10
+        )
+    )
+
+    // The original DAILY RESET and all entry/exit state assignments above
+    // are preserved. Guard warm-up/coverage outside the strategy.
+    cgSinceReset = ta.barssince(newDay)
+    cgReady = bar_index >= 300 and not na(cgSinceReset) and time_close - time == 180000 and not na(ema9) and not na(ema21) and not na(rsi) and not na(vwap) and not na(atr14) and atr14 > 0 and not na(volAvg20) and not na(bodyAvg20)
+    cgMask = (callMomentumEntry ? 1 : 0) + (putMomentumEntry and not earlyCrashMP ? 2 : 0) + (crashSignalDisplay and not shockCrashPath ? 4 : 0) + (crashSignalDisplay and shockCrashPath ? 8 : 0) + (callEntrySignal ? 16 : 0) + (putEntrySignal ? 32 : 0) + (ctnUpSignal ? 64 : 0) + (ctnDownSignal ? 128 : 0) + (xSignal ? 256 : 0) + (sxSignal ? 512 : 0) + (hxSignal ? 1024 : 0)
+    cgNew = momentumTrade and not na(entryBar) and entryBar == bar_index and state == 2 ? 1 : momentumTrade and not na(entryBar) and entryBar == bar_index and state == -2 ? -1 : 0
+    cgLong = not chopZone and not lateBullEntry and not liveBullChase and not strongBearContext
+    cgShort = not chopZone and not lateBearEntry and not liveBearChase and not strongBullContext
+    cgFlags = (cgReady ? 1 : 0) + (momentumTrade ? 2 : 0) + (cgLong ? 4 : 0) + (cgShort ? 8 : 0) + (callExit ? 16 : 0) + (putExit ? 32 : 0) + (session.ispremarket ? 64 : 0) + (session.ismarket ? 128 : 0) + (syminfo.session == session.extended ? 256 : 0) + (session.ispostmarket ? 512 : 0)
+    // Each of six fields is offset within the requested 3m context.
+    // Actual post-transition entry, including non-momentum C/P.
+    cgAny = not na(entryBar) and entryBar == bar_index and state == 2 ? 1 : not na(entryBar) and entryBar == bar_index and state == -2 ? -1 : 0
+    [time_close[1], close[1], cgMask[1], state[1], cgNew[1], cgFlags[1], cgAny[1], syminfo.prefix, syminfo.ticker]
+
+array<string> symbols = switch bank
+    1 => array.from("SPY","QQQ","NVDA","TSLA","AVGO","AMD","META","AAPL","MSFT","AMZN")
+    2 => array.from("PLTR","PANW","SNDK","GOOG","RDDT","HOOD","COIN","JPM","AXP","V")
+    3 => array.from("XOM","CVX","UNH","JNJ","CAT","AVAV","TGT","SHOP","UAL","ENPH")
+    4 => array.from("DDOG","IREN","ARM","ANET","IBM","QCOM","CRWD","SNOW","MSTR","CRCL")
+    5 => array.from("ORCL","MRVL","DELL","TSM","LITE","NOW","CRM","GLW","SMCI","ADBE")
+    6 => array.from("TWLO","NET","ASTS","MRNA","HPE","HIMS","ON","WMT","NBIS","INTC")
+    7 => array.from("AAOI","MU","DIS","NFLX","COST","BA","GS","BAC","UBER","AMAT")
+    8 => array.from("IWM","DIA","XLK","XLF","XLE","XLV","XLI","XLY","XLP","XLU")
+    9 => array.from("XLC","XLB","XLRE","TLT","GLD","SLV","GDX","LLY","ABBV","MRK")
+    10 => array.from("PFE","HD","LOW","GE","RTX","LMT","MS","C","WFC","PYPL")
+    11 => array.from("GOOGL","MA","PEP","KO","NKE","SBUX","MCD","ABNB","DASH","RBLX")
+    12 => array.from("U","APP","BABA","PDD","JD","BIDU","BILI","F","NIO","RIVN")
+    13 => array.from("LCID","GM","T","VZ","TME","PINS","SNAP","ZM","DOCU","OKTA")
+    14 => array.from("ZS","MDB","TEAM","WDAY","INTU","ADP","TXN","ADI","NXPI","KLAC")
+    15 => array.from("LRCX","ASML","SNPS","CDNS","DUK","SO","NEE","OXY","COP","DE")
+    16 => array.from("NOK","SPCX")
+    => array.from("SPY")
+
+
+// Never forward-fill: gaps_off permits a later tick to resolve another symbol,
+// but a stale source close is rejected by exact equality to the host boundary.
+varip array<bool> sent = array.new_bool(10,false)
+varip int pulse = na
+varip bool heartbeat = false
+varip int delivered = 0
+int minuteMT = hour(time,"America/Denver") * 60 + minute(time,"America/Denver")
+bool windowOK = minuteMT >= 333 and minuteMT <= 468
+bool boundary = hostOK and time == time("3") and windowOK and (session.ispremarket or session.ismarket)
+if na(pulse) or pulse != time
+    pulse := time
+    array.fill(sent,false)
+    heartbeat := false
+    delivered := 0
+string rows = ""
+if hostOK
+    for i = 0 to array.size(symbols)-1
+        string sym = array.get(symbols,i)
+        string id = ticker.new("BATS",sym,session.extended)
+        [sc,px,mk,st,en,fl,ae,prefix,actual] = request.security(id,"3",f_confirmed(),gaps=barmerge.gaps_off,lookahead=barmerge.lookahead_on,ignore_invalid_symbol=true)
+        // No request context is opened only in realtime; all contexts warmed on history.
+        bool observed = boundary and barstate.isrealtime and timenow >= time and timenow-time <= 60000 and not array.get(sent,i) and not na(sc) and sc == time and not na(px) and px > 0 and not na(mk) and not na(st) and not na(en) and not na(fl) and not na(ae) and prefix == "BATS" and actual == sym
+        if observed
+            string row = '{"ticker":"' + sym + '","feed":"'+prefix+':'+actual+'","end_ms":'+str.tostring(sc)+',"price":'+str.tostring(px,"#.########")+',"mask":'+str.tostring(mk)+',"state":'+str.tostring(st)+',"new":'+str.tostring(en)+',"flags":'+str.tostring(fl)+',"any_entry":'+str.tostring(ae)+'}'
+            rows := rows+(str.length(rows)>0?",":"")+row
+            array.set(sent,i,true)
+            delivered += 1
+// Empty first heartbeat + at most 10 individual nonempty updates per 3m.
+// One alert only per update; no historical backfill or simulated receipt.
+// Use alphanumeric dedicated token; reject quotes/backslashes by setup.
+bool keyOK = str.length(key)>=32 and str.match(key,"^[A-Za-z0-9_-]{32,128}$")==key
+if boundary and barstate.isrealtime and keyOK and timenow>=time and timenow-time<=60000 and (not heartbeat or str.length(rows)>0)
+    string msg = '{"source":"MF_V1331X_PRE3M_LIVE_1","schema":1,"secret":"'+key+'","bank":'+str.tostring(bank)+',"cutoff_ms":'+str.tostring(time)+',"emitted_ms":'+str.tostring(timenow)+',"rows":['+rows+']}'
+    alert(msg,alert.freq_all)
+    heartbeat := true
+plot(delivered,"Rows emitted on current pulse (NOT server receipt)",color=color.teal)
+var table info = table.new(position.top_right,2,3)
+if barstate.islast
+    table.cell(info,0,0,"MF 3m RECEIPT ONLY")
+    table.cell(info,1,0,"BANK "+str.tostring(bank)+"/16")
+    table.cell(info,0,1,"Host")
+    table.cell(info,1,1,hostOK?"BATS SPY 1m EXTENDED":"USE BATS:SPY 1m EXTENDED")
+    table.cell(info,0,2,"Webhook key")
+    table.cell(info,1,2,keyOK?"Configured":"NOT CONFIGURED")

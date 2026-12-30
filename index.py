@@ -664,3 +664,8 @@ install_v21_direction(app,storage,send_telegram)
 # V2.2: sent-only, research-only 3x1-minute weakening shadow. No Telegram.
 from scanner.v22_weakness_shadow import install as install_v22_weakness_shadow
 install_v22_weakness_shadow(app,storage)
+
+
+# Isolated, disabled-by-default confirmed 3-minute receipt and comparison.
+from scanner.chart3m.web import install as install_chart3m_live
+install_chart3m_live(app, storage, authorized, now_utc)

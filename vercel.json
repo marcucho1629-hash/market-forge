@@ -1,7 +1,8 @@
 {
   "git": {
     "deploymentEnabled": {
-      "codex/telegram-delivery-recovery": false
+      "codex/telegram-delivery-recovery": false,
+      "codex/live3m-receipt-candidate": false
     }
   },
   "crons": [

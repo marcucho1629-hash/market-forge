@@ -163,8 +163,8 @@ def compute(step,market,opened,cutoff):
     else:rows=three_five_5m(complete,opened,cutoff)
     return dict(status="ready",valid_symbols=valid,rows=rows)
 
-def direction_candidates(stage,rows,previous):
-    """Conservative directional notifications, never entry or trade authorization."""
+def direction_pool(stage,rows,previous):
+    """Existing eligibility and ranking, before stage limits."""
     approved={
         "MOMENTUM_0733":{"EARLY_MOMENTUM_PRELIM"},
         "POSSIBLE_FLIP_0735":{"POSSIBLE_FLIP"},
@@ -196,6 +196,11 @@ def direction_candidates(stage,rows,previous):
         pool.append(r)
     pool.sort(key=lambda r:(-r.get("spy_relative_pct",r.get("relative_spy_pct",0)),
                            -r.get("iex_notional",0),r["ticker"]))
+    return pool
+
+def direction_candidates(stage,rows,previous):
+    """Conservative directional notifications, never entry or trade authorization."""
+    pool=direction_pool(stage,rows,previous)
     if stage=="MOMENTUM_0733":
         # Prevent one side from crowding out every candidate on the other.
         picks=[]
@@ -390,4 +395,18 @@ def install(app,storage,send=None):
         result=worker(storage(),utc(),send=send)
         # Never log webhook secrets, full ticker-level rows, or raw API payloads.
         print("EARLY_SCHEDULE_SHADOW "+json.dumps(result,sort_keys=True),flush=True)
+        # Receipt-only comparison runs AFTER legacy delivery; no shared quota/outbox.
+        # Off by default and failures never alter the original worker response.
+        from .chart3m.runtime import enabled
+        if enabled() and result.get("status") in ("recorded","already_captured"):
+            try:
+                from .chart3m.runtime import capture_existing_stage
+                from .calendar import schedule
+                day=utc().astimezone(DENVER).date().isoformat()
+                audit=capture_existing_stage(storage(),day,result["stage"],schedule(day),direction_pool)
+                print("CHART3M_COMPARISON "+json.dumps({k:audit.get(k) for k in
+                      ("stage","candidate_count","matches","mode")},sort_keys=True),flush=True)
+            except Exception:
+                print("CHART3M_COMPARISON unavailable",flush=True)
         return result
+
